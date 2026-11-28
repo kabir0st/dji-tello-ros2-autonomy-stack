@@ -1,0 +1,110 @@
+{
+  "configById": {
+    "Image!front": {
+      "foxglovePanelTitle": "Front camera  /drone/front",
+      "imageMode": {
+        "imageTopic": "/drone/front"
+      }
+    },
+    "Image!segmented": {
+      "foxglovePanelTitle": "Segmented  /pipeline/segmented",
+      "imageMode": {
+        "imageTopic": "/pipeline/segmented"
+      }
+    },
+    "CallService!start": {
+      "foxglovePanelTitle": "Start drone",
+      "serviceName": "/drone/start",
+      "requestPayload": "{}",
+      "layout": "vertical",
+      "advancedView": true,
+      "buttonText": "Start drone (SDK + video)",
+      "buttonTooltip": "Calls /drone/start (std_srvs/srv/Trigger): sends 'command' then 'streamon'",
+      "buttonColor": "#2e7d32"
+    },
+    "Gauge!battery": {
+      "foxglovePanelTitle": "Battery %",
+      "path": "/drone/state.battery",
+      "minValue": 0,
+      "maxValue": 100,
+      "colorMode": "colormap",
+      "colorMap": "red-yellow-green",
+      "gradient": ["#0000ff", "#ff00ff"],
+      "reverse": false
+    },
+    "Plot!altitude": {
+      "foxglovePanelTitle": "Altitude",
+      "paths": [
+        { "value": "/drone/state.height", "enabled": true, "timestampMethod": "receiveTime", "label": "height" },
+        { "value": "/drone/state.tof", "enabled": true, "timestampMethod": "receiveTime", "label": "tof" }
+      ],
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "Plot!attitude": {
+      "foxglovePanelTitle": "Attitude (rad)",
+      "paths": [
+        { "value": "/drone/state.roll", "enabled": true, "timestampMethod": "receiveTime", "label": "roll" },
+        { "value": "/drone/state.pitch", "enabled": true, "timestampMethod": "receiveTime", "label": "pitch" },
+        { "value": "/drone/state.yaw", "enabled": true, "timestampMethod": "receiveTime", "label": "yaw" }
+      ],
+      "showLegend": true,
+      "legendDisplay": "floating",
+      "showPlotValuesInLegend": true,
+      "showXAxisLabels": true,
+      "showYAxisLabels": true,
+      "isSynced": true,
+      "xAxisVal": "timestamp",
+      "followingViewWidth": 30
+    },
+    "RawMessages!state": {
+      "foxglovePanelTitle": "All state values  /drone/state",
+      "topicPath": "/drone/state",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "expansion": "all"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 },
+  "layout": {
+    "direction": "column",
+    "splitPercentage": 55,
+    "first": {
+      "direction": "row",
+      "splitPercentage": 50,
+      "first": "Image!front",
+      "second": "Image!segmented"
+    },
+    "second": {
+      "direction": "row",
+      "splitPercentage": 22,
+      "first": {
+        "direction": "column",
+        "splitPercentage": 55,
+        "first": "CallService!start",
+        "second": "Gauge!battery"
+      },
+      "second": {
+        "direction": "row",
+        "splitPercentage": 65,
+        "first": {
+          "direction": "column",
+          "splitPercentage": 50,
+          "first": "Plot!altitude",
+          "second": "Plot!attitude"
+        },
+        "second": "RawMessages!state"
+      }
+    }
+  }
+}

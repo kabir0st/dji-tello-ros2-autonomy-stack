@@ -1,3 +1,4 @@
+from driver.helper import parse_state
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 
@@ -22,7 +23,14 @@ class Driver(Node):
         self.create_service(Trigger, '/drone/start', self.on_start)
 
     def on_state(self, text, stamp):
-        self.get_logger().info(f"State : {text} : {stamp}", throttle_duration_sec=1)
+        state = parse_state(text)
+        self.battery = state['battery']
+        self.height = state['height']
+        msg = State()
+        msg.header.stamp = Time(nanoseconds=int(stamp * 1e9)).to_msg()
+        for name, value in state.items():
+            setattr(msg, name, value)
+        self.pub_state.publish(msg)
 
     def on_reply(self, text):
         self.get_logger().info(f'Tello replied {text!r} (to land/emergency, or late)')
@@ -46,11 +54,8 @@ class Driver(Node):
 def main():
     rclpy.init()
     node = Driver()
-
-    # several threads: the service can wait on a long 'go' while timers and other calls still run
     executor = MultiThreadedExecutor()
     executor.add_node(node)
-
     try:
         executor.spin()
     except KeyboardInterrupt:

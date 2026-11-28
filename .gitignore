@@ -17,3 +17,4 @@ tmp/
 
 # Flight recordings, maps and models (guide.md section 4)
 data/
+build
