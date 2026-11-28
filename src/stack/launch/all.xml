@@ -1,0 +1,6 @@
+<!-- Starts the whole stack: ros2 launch stack all -->
+<launch>
+  <node pkg="driver" exec="driver" output="screen"/>
+  <!-- <node pkg="navigation" exec="navigation" output="screen"/>
+  <node pkg="mission_control" exec="mission_control" output="screen"/> -->
+</launch>

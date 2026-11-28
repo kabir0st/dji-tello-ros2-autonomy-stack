@@ -1,0 +1,23 @@
+{
+  "python.defaultInterpreterPath": "/usr/bin/python3",
+  "python.analysis.extraPaths": [
+    "/opt/ros/lyrical/lib/python3.14/site-packages",
+    "${workspaceFolder}/src/driver",
+    "${workspaceFolder}/src/interface"
+  ],
+  "python.analysis.packageIndexDepths": [
+    { "name": "rclpy", "depth": 2, "includeAllSymbols": true },
+    { "name": "std_msgs", "depth": 2, "includeAllSymbols": true },
+    { "name": "sensor_msgs", "depth": 2, "includeAllSymbols": true },
+    { "name": "geometry_msgs", "depth": 2, "includeAllSymbols": true }
+  ],
+  "python.analysis.exclude": [
+    "**/__pycache__",
+    "**/.*",
+    "build",
+    "install",
+    "log",
+    "old_cod"
+  ],
+  "cmake.sourceDirectory": "/home/kabir0st/projects/dji-tello-ros2-autonomy-stack/src/tello_msgs"
+}
