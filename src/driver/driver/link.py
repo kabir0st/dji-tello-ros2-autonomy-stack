@@ -17,13 +17,15 @@ class TelloLink:
         self.addr = (TELLO_IP, CMD_PORT)
         self.on_state = on_state
         self.on_reply = on_reply
-        self.last_state_time = 0.0
-        self.last_cmd_time = 0.0
-        self.locked_out = False
         self._cmd_lock = threading.Lock()
         self._replies = queue.Queue()
         self._running = True
 
+        # setup 
+        self.drone_ready = False
+
+
+        # threads setup
         self.cmd_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.cmd_sock.bind(('', CMD_REPLY_PORT))
         self.cmd_sock.settimeout(1.0)
@@ -32,6 +34,11 @@ class TelloLink:
         self.state_sock.settimeout(1.0)
         threading.Thread(target=self._reply_loop, daemon=True).start()
         threading.Thread(target=self._state_loop, daemon=True).start()
+
+
+    def _blocked(self, cmd):
+        return self.drone_ready and not (cmd in ALLOWED_WHEN_LOCKED or cmd.endswith('?'))
+
 
     def _reply_loop(self):
         while self._running:
@@ -52,11 +59,10 @@ class TelloLink:
                 data, _ = self.state_sock.recvfrom(1024)
             except (socket.timeout, OSError):
                 continue
-            self.last_state_time = time.time()
             if self.on_state:
-                self.on_state(data.decode('ascii', errors='ignore'), self.last_state_time)
+                self.on_state(data.decode('ascii', errors='ignore'), time.time())
 
-    def send(self, cmd, timeout=7.0):
+    def send(self, cmd, timeout=3.0):
         with self._cmd_lock:
             try:
                 self.cmd_sock.sendto(cmd.encode(), self.addr)
@@ -66,12 +72,17 @@ class TelloLink:
 
     
     def send_rc(self, a, b, c, d):
-        if self.locked_out:
+        if not self.drone_ready:
             return False
         self.cmd_sock.sendto(f'rc {a} {b} {c} {d}'.encode(), self.addr)
-        self.last_cmd_time = time.time()
         return True
 
+    def send_urgent(self, cmd):
+        if self._blocked(cmd):
+            return False
+        self.cmd_sock.sendto(cmd.encode(), self.addr)
+        self.last_cmd_time = time.time()
+        return True
 
     def close(self):
         self._running = False
