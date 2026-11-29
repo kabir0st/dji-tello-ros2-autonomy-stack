@@ -18,7 +18,8 @@ from geometry_msgs.msg import Twist
 import numpy as np
 
 LOW_BATTERY = 20
-LOW_BATTERY_READINGS = 3 
+LOW_BATTERY_READINGS = 3
+BATTERY_STALE = 2.0  # s; older state means we don't know the battery
 REPLY_MARGIN = 5.0 
 # s on top of a go's flight time: speeding up, slowing down, settling
 
@@ -42,6 +43,7 @@ class Driver(Node):
     def __init__(self):
         super().__init__('driver')
         self.battery = None
+        self.battery_time = None
         self.sdk_up = False
         self.landing = False
         self.height = 0.0
@@ -74,6 +76,7 @@ class Driver(Node):
     def on_state(self, text, stamp):
         state = parse_state(text)
         self.battery = state['battery']
+        self.battery_time = stamp
         self.height = state['height']
         msg = State()
         msg.header.stamp = Time(nanoseconds=int(stamp * 1e9)).to_msg()
@@ -111,6 +114,17 @@ class Driver(Node):
 
         return response
 
+    def takeoff_refusal(self):
+        # the in-flight lockout needs 3 s of readings; check the 10 Hz state stream here instead
+        if self.link.locked_out:
+            return BLOCKED_REPLY
+        if (self.battery is None or self.battery_time is None
+                or time.time() - self.battery_time > BATTERY_STALE):
+            return 'refused: battery unknown (no state from Tello)'
+        if self.battery < LOW_BATTERY:
+            return f'refused: battery {self.battery}% < {LOW_BATTERY}%'
+        return None
+
     def on_command(self, request, response):
         cmd = request.command.strip()
         word = cmd.split()[0] if cmd else ''
@@ -119,6 +133,12 @@ class Driver(Node):
             # to stop watchdog from sending rc
             self.last_vel_time = None
         elif word == 'takeoff':
+            refusal = self.takeoff_refusal()
+            if refusal:
+                response.success = False
+                response.reply = refusal
+                self.get_logger().warning(f'command {cmd!r} -> {refusal}')
+                return response
             self.landing = False
         if word in ('stop', 'land', 'emergency'):
             response.success = self.link.send_urgent(cmd)
@@ -168,7 +188,7 @@ class Driver(Node):
         if not self.sdk_up:
             return
         battery = self.link.send('battery?', timeout=1.0)
-        self.get_logger().info(f'keepalive: battery? -> {battery}')
+        self.get_logger().debug(f'keepalive: battery? -> {battery}')
         # battery is None on a timeout so battery digit check 
         if self.link.locked_out or not (battery and battery.isdigit()):
             return
