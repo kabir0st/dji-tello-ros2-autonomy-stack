@@ -1,4 +1,5 @@
 from driver.helper import parse_state
+from driver.video import VideoReceiver
 import rclpy
 from rclpy.executors import MultiThreadedExecutor
 
@@ -6,11 +7,17 @@ from rclpy.node import Node
 from rclpy.time import Time
 from sensor_msgs.msg import Image
 from interfaces.msg import State 
+from interfaces.srv import Command
 from std_srvs.srv import Trigger
 from driver.link import BLOCKED_REPLY, TelloLink
 import time
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallbackGroup
 from geometry_msgs.msg import Twist
+import numpy as np
+
+LOW_BATTERY = 20            # percent
+LOW_BATTERY_READINGS = 3    # in a row (1 per second), so one bad reading doesn't lock out
+
 
 class Driver(Node):
 
@@ -21,21 +28,28 @@ class Driver(Node):
         self.landing = False
         self.height = 0.0
         self.low_count = 0
-        self.create_timer(1.0, self.battery_check)
         self.link = TelloLink(on_state=self.on_state, on_reply=self.on_reply)
+
+        # handlers
+        self.create_timer(1.0, self.battery_check)
         self.pub_state = self.create_publisher(State, '/drone/state', 10)
         self.create_service(Trigger, '/drone/start', self.on_start)
-
-        # cmd_vel -> rc. The scales don't need to be exact for a closed loop
-        # the drone responds. Stick values are -100..100.
+        self.create_service(Command, '/drone/command', self.on_command, callback_group=ReentrantCallbackGroup() )
+        # cmd_vel -> rc
         self.declare_parameter('rc_per_mps', 100.0)
         self.declare_parameter('rc_per_radps', 60.0)
+        # Foxglove teleop sends every 50 ms; this leaves room for a few late messages
+        self.declare_parameter('cmd_vel_timeout', 0.3)
         self.last_vel_time = None
         # own group: cmd_vel and the watchdog never wait behind keepalive, and never run at once
         rc_group = MutuallyExclusiveCallbackGroup()
         self.create_subscription(Twist, '/tello/cmd_vel', self.on_cmd_vel, 10,
                                  callback_group=rc_group)
         self.create_timer(0.1, self.rc_watchdog, callback_group=rc_group)
+        # for camera stream from drone
+        self.pub_image = self.create_publisher(Image, '/drone/front', 1)
+        self.video = VideoReceiver(on_frame=self.on_frame)
+        self.get_logger().info('Initialization complete waiting on /drone/start.')
 
 
     def on_state(self, text, stamp):
@@ -56,9 +70,11 @@ class Driver(Node):
         if reply == 'ok':
             self.link.send('streamon', timeout=2.0)
             self.sdk_up = True
+            self.link.ready = True
         response.success = reply == 'ok'
         response.message = reply or f'no reply from Tello at {self.link.addr[0]} (check Wi-Fi?)'
         self.get_logger().info(f'start: {response.message}')
+
         return response
 
     def on_command(self, request, response):
@@ -74,7 +90,9 @@ class Driver(Node):
             response.success = self.link.send_urgent(cmd)
             response.reply = 'sent' if response.success else BLOCKED_REPLY
         else:
-            reply = self.link.send(cmd)
+            # the Tello answers takeoff/moves only once they are done: give them time
+            timeout = 3.0 if cmd.endswith('?') else 10.0
+            reply = self.link.send(cmd, timeout=timeout)
             refused = reply is None or reply.startswith(('error', 'unknown command'))
             response.success = reply == 'ok' or (cmd.endswith('?') and not refused)
             response.reply = reply or 'no reply (timeout)'
@@ -82,7 +100,7 @@ class Driver(Node):
         return response
 
     def on_cmd_vel(self, msg):
-        if self.landing or not self.link.drone_ready:
+        if self.landing or not self.link.ready:
             self.get_logger().info(f'Vel msg ignored, drone is {"landing" if self.landing else "not ready."} ')
             return
         k = self.get_parameter('rc_per_mps').value
@@ -97,14 +115,13 @@ class Driver(Node):
                           stick(k * msg.linear.z), stick(-k_yaw * msg.angular.z))
         self.last_vel_time = time.time()
 
-        
-
     def rc_watchdog(self):
         # rc cmds are sticky so this stops the drone's movement when rc cmds stops
-        if self.last_vel_time is not None and time.time() - self.last_vel_time > 0.1:
+        timeout = self.get_parameter('cmd_vel_timeout').value
+        if self.last_vel_time is not None and time.time() - self.last_vel_time > timeout:
             self.link.send_rc(0, 0, 0, 0)
             self.last_vel_time = None
-            self.get_logger().info(f'no cmd_vel for {0.1} s: sent rc 0 0 0 0')
+            self.get_logger().info(f'no cmd_vel for {timeout} s: sent rc 0 0 0 0')
 
 
     def battery_check(self):
@@ -113,8 +130,28 @@ class Driver(Node):
             return
         battery = self.link.send('battery?', timeout=1.0)
         self.get_logger().info(f'keepalive: battery? -> {battery}')
-        # if not self.link.drone_ready:
-        #     self.low_count = self.low_count + 1 if int(battery) < 20 else 0
+        # battery is None on a timeout or 'error...'; int() on those would crash the executor
+        if self.link.locked_out or not (battery and battery.isdigit()):
+            return
+        self.low_count = self.low_count + 1 if int(battery) < LOW_BATTERY else 0
+        if self.low_count >= LOW_BATTERY_READINGS:
+            self.link.locked_out = True
+            self.get_logger().warning(
+                f'battery {battery}% < {LOW_BATTERY}%: locked out, only land/emergency/stop')
+
+    def on_frame(self, frame, stamp):
+        if self.pub_image.get_subscription_count() == 0:
+            return
+        img = np.ascontiguousarray(frame.to_ndarray(format='bgr24'))
+        msg = Image()
+        msg.header.stamp = Time(nanoseconds=int(stamp * 1e9)).to_msg()
+        msg.header.frame_id = 'front'
+        msg.height, msg.width = img.shape[:2]
+        msg.encoding = 'bgr8'
+        msg.step = msg.width * 3
+        msg.data.frombytes(img)
+        self.pub_image.publish(msg)
+
 
 def main():
     rclpy.init()
@@ -127,5 +164,7 @@ def main():
         pass
     finally:
         node.sdk_up = False
+        node.video.close()
+        node.link.close()
         node.destroy_node()
         rclpy.try_shutdown() 
