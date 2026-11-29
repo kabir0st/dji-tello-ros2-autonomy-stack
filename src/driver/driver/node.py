@@ -1,3 +1,5 @@
+import math
+
 from driver.helper import parse_state
 from driver.video import VideoReceiver
 import rclpy
@@ -15,8 +17,24 @@ from rclpy.callback_groups import MutuallyExclusiveCallbackGroup, ReentrantCallb
 from geometry_msgs.msg import Twist
 import numpy as np
 
-LOW_BATTERY = 20            # percent
-LOW_BATTERY_READINGS = 3    # in a row (1 per second), so one bad reading doesn't lock out
+LOW_BATTERY = 20
+LOW_BATTERY_READINGS = 3 
+REPLY_MARGIN = 5.0 
+# s on top of a go's flight time: speeding up, slowing down, settling
+
+
+def reply_timeout(cmd):
+    # since tello only replies cmd once it's done
+    parts = cmd.split()
+    if len(parts) == 5 and parts[0] == 'go':
+        try:
+            x, y, z, speed = (float(p) for p in parts[1:])
+        except ValueError:
+            pass
+        else:
+            # cm and cm/s; the Tello's minimum speed is 10
+            return math.hypot(x, y, z) / max(speed, 10.0) + REPLY_MARGIN
+    return 3.0 if cmd.endswith('?') else 10.0
 
 
 class Driver(Node):
@@ -28,7 +46,9 @@ class Driver(Node):
         self.landing = False
         self.height = 0.0
         self.low_count = 0
-        self.link = TelloLink(on_state=self.on_state, on_reply=self.on_reply)
+        self.last_rc_sent = None
+        self.link = TelloLink(on_state=self.on_state, on_reply=self.on_reply,
+                              on_send=self.on_send)
 
         # handlers
         self.create_timer(1.0, self.battery_check)
@@ -38,7 +58,6 @@ class Driver(Node):
         # cmd_vel -> rc
         self.declare_parameter('rc_per_mps', 100.0)
         self.declare_parameter('rc_per_radps', 60.0)
-        # Foxglove teleop sends every 50 ms; this leaves room for a few late messages
         self.declare_parameter('cmd_vel_timeout', 0.3)
         self.last_vel_time = None
         # own group: cmd_vel and the watchdog never wait behind keepalive, and never run at once
@@ -65,6 +84,21 @@ class Driver(Node):
     def on_reply(self, text):
         self.get_logger().info(f'Tello replied {text!r} (to land/emergency, or late)')
 
+    def on_send(self, cmd):
+        # everything sent to drone get's logged here
+        log = self.get_logger()
+        if cmd.startswith('rc '):
+            if cmd == self.last_rc_sent:
+                log.debug(f'sent: {cmd}')
+                return
+            self.last_rc_sent = cmd
+            a, b, c, d = cmd.split()[1:]
+            log.info(f'sent: {cmd}  (right {a}, forward {b}, up {c}, turn cw {d})')
+        elif cmd == 'battery?':
+            log.debug(f'sent: {cmd}')
+        else:
+            log.info(f'sent: {cmd}')
+
     def on_start(self, request, response):
         reply = self.link.send('command', timeout=2.0)
         if reply == 'ok':
@@ -89,19 +123,25 @@ class Driver(Node):
         if word in ('stop', 'land', 'emergency'):
             response.success = self.link.send_urgent(cmd)
             response.reply = 'sent' if response.success else BLOCKED_REPLY
+            if word == 'stop':
+                self.last_vel_time = None
+                self.link.send_rc(0, 0, 0, 0)
         else:
-            # the Tello answers takeoff/moves only once they are done: give them time
-            timeout = 3.0 if cmd.endswith('?') else 10.0
-            reply = self.link.send(cmd, timeout=timeout)
-            refused = reply is None or reply.startswith(('error', 'unknown command'))
+            reply = self.link.send(cmd, timeout=reply_timeout(cmd))
+            refused = reply is None or reply.startswith(('error', 'unknown command', 'interrupted'))
             response.success = reply == 'ok' or (cmd.endswith('?') and not refused)
             response.reply = reply or 'no reply (timeout)'
         self.get_logger().info(f'command {cmd!r} -> {response.reply}')
         return response
 
+    
     def on_cmd_vel(self, msg):
         if self.landing or not self.link.ready:
-            self.get_logger().info(f'Vel msg ignored, drone is {"landing" if self.landing else "not ready."} ')
+            # the gamepad repeats at 20 Hz while LB is held
+            # so we don't log every message
+            self.get_logger().info(
+                f'cmd_vel ignored, drone is {"landing" if self.landing else "not ready"}',
+                throttle_duration_sec=2.0)
             return
         k = self.get_parameter('rc_per_mps').value
         k_yaw = self.get_parameter('rc_per_radps').value
@@ -110,7 +150,6 @@ class Driver(Node):
             return int(max(-100, min(100, round(value))))
 
         # ROS: x forward, y left, z up, yaw CCW.  Tello rc: a right, b forward, c up, d yaw CW.
-        # The signs of a and d are assumptions until the step 2 flight check confirms them.
         self.link.send_rc(stick(-k * msg.linear.y), stick(k * msg.linear.x),
                           stick(k * msg.linear.z), stick(-k_yaw * msg.angular.z))
         self.last_vel_time = time.time()
@@ -130,7 +169,7 @@ class Driver(Node):
             return
         battery = self.link.send('battery?', timeout=1.0)
         self.get_logger().info(f'keepalive: battery? -> {battery}')
-        # battery is None on a timeout or 'error...'; int() on those would crash the executor
+        # battery is None on a timeout so battery digit check 
         if self.link.locked_out or not (battery and battery.isdigit()):
             return
         self.low_count = self.low_count + 1 if int(battery) < LOW_BATTERY else 0

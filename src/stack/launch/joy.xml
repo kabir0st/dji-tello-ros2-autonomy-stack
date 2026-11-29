@@ -1,0 +1,9 @@
+<launch>
+  <!-- Gamepad -> /tello/cmd_vel. Hold LB to fly; release it and the drone hovers.
+       joy repeats the stick state at 20 Hz while held, so the driver's 0.3 s watchdog stays fed. -->
+  <node pkg="joy" exec="game_controller_node" name="joy"/>
+  <node pkg="teleop_twist_joy" exec="teleop_node" name="teleop_twist_joy_node">
+    <param from="$(find-pkg-share stack)/config/tello_joy.yaml"/>
+    <remap from="cmd_vel" to="/tello/cmd_vel"/>
+  </node>
+</launch>

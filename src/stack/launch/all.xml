@@ -1,5 +1,7 @@
 <launch>
-  <node pkg="driver" exec="driver" output="screen"/>
+  <!-- log_level:=debug also logs every repeated rc and keepalive the driver sends -->
+  <arg name="log_level" default="info"/>
+  <node pkg="driver" exec="driver" output="screen" ros_args="--log-level driver:=$(var log_level)"/>
   <!-- <node pkg="navigation" exec="navigation" output="screen"/>-->
-  <include file="$(find-pkg-share foxglove_bridge)/launch/foxglove_bridge_launch.xml"/>
+  <include file="$(find-pkg-share stack)/launch/joy.xml"/>
 </launch>

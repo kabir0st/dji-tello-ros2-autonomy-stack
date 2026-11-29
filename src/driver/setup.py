@@ -25,7 +25,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'driver = driver.node:main'
+            'driver = driver.node:main',
         ],
     },
 )
