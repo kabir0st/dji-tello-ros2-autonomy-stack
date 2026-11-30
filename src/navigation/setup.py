@@ -1,4 +1,5 @@
 from setuptools import find_packages, setup
+from glob import glob
 
 package_name = 'navigation'
 
@@ -10,6 +11,8 @@ setup(
         ('share/ament_index/resource_index/packages',
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
+        ('share/' + package_name + '/config', glob('config/*.yaml')),
+
     ],
     package_data={'': ['py.typed']},
     install_requires=['setuptools'],
@@ -25,6 +28,7 @@ setup(
     },
     entry_points={
         'console_scripts': [
+            'up = navigation.node:main'
         ],
     },
 )

@@ -12,9 +12,5 @@ logs*
 log*
 install*
 
-# Scratch work (calibration venv, logs)
-tmp/
-
-# Flight recordings, maps and models (guide.md section 4)
 data/
 build
