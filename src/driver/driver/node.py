@@ -1,5 +1,3 @@
-import math
-
 from driver.helper import parse_state
 from driver.video import VideoReceiver
 import rclpy
@@ -19,22 +17,11 @@ import numpy as np
 
 LOW_BATTERY = 20
 LOW_BATTERY_READINGS = 3
-BATTERY_STALE = 2.0  # s; older state means we don't know the battery
-REPLY_MARGIN = 5.0 
-# s on top of a go's flight time: speeding up, slowing down, settling
+BATTERY_STALE = 2.0
 
 
 def reply_timeout(cmd):
-    # since tello only replies cmd once it's done
-    parts = cmd.split()
-    if len(parts) == 5 and parts[0] == 'go':
-        try:
-            x, y, z, speed = (float(p) for p in parts[1:])
-        except ValueError:
-            pass
-        else:
-            # cm and cm/s; the Tello's minimum speed is 10
-            return math.hypot(x, y, z) / max(speed, 10.0) + REPLY_MARGIN
+    # Tello replies once the command is done; queries answer at once
     return 3.0 if cmd.endswith('?') else 10.0
 
 
@@ -44,9 +31,7 @@ class Driver(Node):
         super().__init__('driver')
         self.battery = None
         self.battery_time = None
-        self.sdk_up = False
         self.landing = False
-        self.height = 0.0
         self.low_count = 0
         self.last_rc_sent = None
         self.link = TelloLink(on_state=self.on_state, on_reply=self.on_reply,
@@ -77,7 +62,6 @@ class Driver(Node):
         state = parse_state(text)
         self.battery = state['battery']
         self.battery_time = stamp
-        self.height = state['height']
         msg = State()
         msg.header.stamp = Time(nanoseconds=int(stamp * 1e9)).to_msg()
         for name, value in state.items():
@@ -106,7 +90,6 @@ class Driver(Node):
         reply = self.link.send('command', timeout=2.0)
         if reply == 'ok':
             self.link.send('streamon', timeout=2.0)
-            self.sdk_up = True
             self.link.ready = True
         response.success = reply == 'ok'
         response.message = reply or f'no reply from Tello at {self.link.addr[0]} (check Wi-Fi?)'
@@ -115,7 +98,8 @@ class Driver(Node):
         return response
 
     def takeoff_refusal(self):
-        # the in-flight lockout needs 3 s of readings; check the 10 Hz state stream here instead
+        # the in-flight lockout needs 3 s of readings; 
+        # check the 10 Hz state stream here instead
         if self.link.locked_out:
             return BLOCKED_REPLY
         if (self.battery is None or self.battery_time is None
@@ -185,7 +169,7 @@ class Driver(Node):
 
     def battery_check(self):
         # this works as battery check as well as keepalive signal to drone
-        if not self.sdk_up:
+        if not self.link.ready:
             return
         battery = self.link.send('battery?', timeout=1.0)
         self.get_logger().debug(f'keepalive: battery? -> {battery}')
@@ -222,7 +206,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        node.sdk_up = False
+        node.link.ready = False
         node.video.close()
         node.link.close()
         node.destroy_node()

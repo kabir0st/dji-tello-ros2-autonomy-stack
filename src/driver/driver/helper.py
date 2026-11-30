@@ -3,6 +3,9 @@ from collections import defaultdict
 
 DEG = math.pi / 180
 DM = 0.1
+CM = 0.01
+# Tello accelerations are milli-g: about -1000 on z at rest (its z axis points down)
+MG = 9.80665 / 1000
 
 def fix_values(raw):
     r = defaultdict(float, raw)
@@ -13,11 +16,12 @@ def fix_values(raw):
         'vgx': -DM * r['vgx'],
         'vgy': -DM * r['vgy'],
         'vgz': DM * r['vgz'],
-        'agx': r['agx'],
-        'agy': r['agy'],
-        'agz': r['agz'],
-        'tof': r['tof'],
-        'height': r['h'],
+        # Tello body axes are forward-right-down; ROS is forward-left-up, so flip y and z
+        'agx': MG * r['agx'],
+        'agy': -MG * r['agy'],
+        'agz': -MG * r['agz'],
+        'tof': CM * r['tof'],
+        'height': CM * r['h'],
         'baro': r['baro'],
         'battery': int(r['bat']),
         'temp_low': r['templ'],
