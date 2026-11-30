@@ -3,8 +3,8 @@ import cv2
 SQUARES = (11, 7)
 MARKER_RATIO = 0.7
 DICT = cv2.aruco.DICT_4X4_50
-# Side of one square in metres. Measure 8 squares on the screen with a ruler
-# and divide by 8.
+# Side of one square in metres, measured on the screen with a ruler:
+# 8 squares across / 8, and 7 squares down / 7 (both should agree).
 SQUARE_M = None
 
 
