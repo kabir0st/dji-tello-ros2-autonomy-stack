@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import yaml
 
-MARKER_M = 4 * 0.01
+MARKER_M = 6 * 0.01
 DICT = cv2.aruco.DICT_4X4_50
 CALIB = 'tello_front_960x720.yaml'
 

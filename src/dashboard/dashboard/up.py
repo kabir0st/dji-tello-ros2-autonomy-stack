@@ -9,8 +9,11 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_srvs.srv import Trigger
 
-HELP = 'keys: Enter: start | m: mission start | n: mission stop | t: takeoff | l: land | Space: stop | Backspace: EMERGENCY | q: quit'
+HELP = ('keys: Enter: start | t: takeoff | l: land | Space: stop | Backspace: EMERGENCY\n'
+        '      m: mission start | n: mission stop (hover) | h: mission home | q: quit')
 COMMANDS = {ord('t'): 'takeoff', ord('l'): 'land', ord(' '): 'stop', 8: 'emergency'}
+TRIGGERS = {13: '/drone/start', ord('m'): '/mission/start', ord('n'): '/mission/stop',
+            ord('h'): '/mission/home'}
 
 
 class MissionControl(Node):
@@ -19,15 +22,13 @@ class MissionControl(Node):
         super().__init__('mission_control')
         self.state = None
         self.image = np.zeros((720, 960, 3), np.uint8)
+        self.mission_view = None
         self.create_subscription(State, '/drone/state', self.on_state, 10)
         self.create_subscription(Image, '/drone/front', self.on_image, 1)
-        self.start = self.create_client(Trigger, '/drone/start')
-        self.command = self.create_client(Command, '/drone/command')
-        self.mission_start = self.create_client(Trigger, '/mission/start')
-        self.mission_stop = self.create_client(Trigger, '/mission/stop')
-        self.create_timer(0.2, self.print_state)
-        self.mission_view = None
         self.create_subscription(Image, '/mission/view', self.on_mission_view, 1)
+        self.command = self.create_client(Command, '/drone/command')
+        self.triggers = {key: self.create_client(Trigger, name) for key, name in TRIGGERS.items()}
+        self.create_timer(0.2, self.print_state)
 
     def on_state(self, msg):
         self.state = msg
@@ -35,15 +36,14 @@ class MissionControl(Node):
     def on_image(self, msg):
         self.image = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
 
+    def on_mission_view(self, msg):
+        self.mission_view = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
+
     def on_key(self, key):
-        if key == 13:
-            self.start.call_async(Trigger.Request())
-        elif key in COMMANDS:
+        if key in COMMANDS:
             self.command.call_async(Command.Request(command=COMMANDS[key]))
-        elif key == ord('m'):
-            self.mission_start.call_async(Trigger.Request())
-        elif key == ord('n'):
-            self.mission_stop.call_async(Trigger.Request())
+        elif key in self.triggers:
+            self.triggers[key].call_async(Trigger.Request())
 
     def print_state(self):
         if self.state is None:
@@ -52,9 +52,6 @@ class MissionControl(Node):
             fields = [f for f in State.get_fields_and_field_types() if f != 'header']
             text = '\n'.join(f'{f:12} {round(getattr(self.state, f), 2)}' for f in fields)
         print('\033[2J\033[H' + text + '\n\n' + HELP, flush=True)   # clear screen, print
-
-    def on_mission_view(self, msg):
-        self.mission_view = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
 
 
 def main():
@@ -70,6 +67,7 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             node.on_key(key)
     except KeyboardInterrupt:
-        signal.signal(signal.SIGINT, signal.SIG_IGN)   
+         # ros2 run passes Ctrl-C on twice
+        signal.signal(signal.SIGINT, signal.SIG_IGN)  
     node.destroy_node()
     rclpy.try_shutdown()
