@@ -1,0 +1,23 @@
+image_width: 960
+image_height: 720
+camera_name: tello_front
+camera_matrix:
+  rows: 3
+  cols: 3
+  data: [928.2479388459095, 0.0, 482.78376789295663, 0.0, 928.0237941857429, 372.3489028841635,
+    0.0, 0.0, 1.0]
+distortion_model: plumb_bob
+distortion_coefficients:
+  rows: 1
+  cols: 5
+  data: [-0.014128116071219986, 0.03186472645900052, 0.0016194235835150018, -0.001269527046378786,
+    0.0]
+rectification_matrix:
+  rows: 3
+  cols: 3
+  data: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+projection_matrix:
+  rows: 3
+  cols: 4
+  data: [928.2479388459095, 0.0, 482.78376789295663, 0.0, 0.0, 928.0237941857429,
+    372.3489028841635, 0.0, 0.0, 0.0, 1.0, 0.0]

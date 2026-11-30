@@ -22,7 +22,7 @@ for path in sorted(IMAGES.glob('*.png')):
     corners, ids, _, _ = detector.detectBoard(gray)
     if ids is None:
         continue
-    obj, img = board.matchImagePoints(corners, ids)   # 3D board point <-> pixel, per corner
+    obj, img = board.matchImagePoints(corners, ids) 
     names.append(path.name)
     obj_points.append(obj)
     img_points.append(img)
