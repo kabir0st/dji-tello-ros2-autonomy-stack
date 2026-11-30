@@ -27,7 +27,7 @@ class MissionControl(Node):
         self.mission_stop = self.create_client(Trigger, '/mission/stop')
         self.create_timer(0.2, self.print_state)
         self.mission_view = None
-        self.create_subscription(Image, '/mission/view', self.on_mission_view, 10)
+        self.create_subscription(Image, '/mission/view', self.on_mission_view, 1)
 
     def on_state(self, msg):
         self.state = msg

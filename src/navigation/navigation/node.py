@@ -48,11 +48,11 @@ class Mission(Node):
 
         # subs
         self.create_subscription(State, '/drone/state', self.on_state, 10)
-        self.create_subscription(Image, '/drone/front', self.on_image, 10)
+        self.create_subscription(Image, '/drone/front', self.on_image, 1)
         # pubs
         self.marker_pub = self.create_publisher(PointStamped, '/mission/marker', 10)
         if SHOW_FRAME:
-            self.mission_view_pub = self.create_publisher(Image, '/mission/view', 10)
+            self.mission_view_pub = self.create_publisher(Image, '/mission/view', 1)
 
         self.create_service(Trigger, '/mission/start', self.on_start)
         self.create_service(Trigger, '/mission/stop', self.on_stop)
@@ -119,6 +119,9 @@ class Mission(Node):
 
     def fresh_marker(self):
         return self.marker if time.time() - self.marker_time < LOST_S else None
+
+    
+
 
 
 def main():
