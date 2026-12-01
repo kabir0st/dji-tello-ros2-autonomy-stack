@@ -23,6 +23,7 @@ DT = 0.1
 WAIT_FOR = 0.5
 SEARCH_STEP_DEG = 30
 KP = 0.3
+KP_SIDE = 0.8
 KP_YAW = 2.0
 KP_Z = 1
 # for breaking
@@ -73,6 +74,8 @@ class Mission(Node):
         self.home_requested = False
         self.speed = np.zeros(2)
 
+        self.marker_normal = None
+
         self.create_subscription(State, '/drone/state', self.on_state, 10)
         self.create_subscription(Image, '/drone/front', self.on_image, 1)
         self.cmd_vel = self.create_publisher(Twist, '/tello/cmd_vel', 10)
@@ -88,13 +91,14 @@ class Mission(Node):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         dt = stamp - self.state_time if self.state_time else 0.0
         self.state_time, self.yaw = stamp, msg.yaw
+        self.speed = np.array([msg.vgx, msg.vgy])
         self.pos += rotate((msg.vgx, msg.vgy), self.heading()) * dt
 
     def on_image(self, msg):
         img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
         found = self.aruco_detector.find(img)
         if found is not None:
-            self.marker, self.marker_time = found[0], time.time()
+            self.marker, self.marker_normal, self.marker_time = found[0], found[3], time.time()
             p = PointStamped(header=msg.header)
             p.point.x, p.point.y, p.point.z = map(float, found[0])
             self.marker_pub.publish(p)
@@ -104,7 +108,7 @@ class Mission(Node):
     def draw(self, img, found):
         marker_id = found[2] if found else None
         if found is not None:
-            t, box, _ = found
+            t, box = found[0], found[1]
             d = self.aruco_detector
             cv2.polylines(img, [box.astype(np.int32)], True, (0, 255, 0), 2)
             px, _ = cv2.projectPoints(t.reshape(1, 3), np.zeros(3), np.zeros(3), d.K, d.dist)
@@ -167,7 +171,7 @@ class Mission(Node):
 
     def mission(self):
         """Take off, search, fly to the marker and stay with it until h, fly home."""
-        self.call('takeoff')
+        # self.call('takeoff')
         # the map starts here; [:] keeps the array on_state adds to
         self.pos[:] = 0  
         # and x = the way the drone faces now
@@ -204,25 +208,30 @@ class Mission(Node):
         if deg:
             self.call(f'ccw {deg}' if deg > 0 else f'cw {-deg}')
 
-    def steer(self, target):
-        """One control step: face the target, match its height, stay `distance` m from it.
-        target = (forward, left, up) in metres, seen from the drone. True when it is there.
-        """
+    def steer(self, target, normal):
         forward, left, up = target
+        goal_forward, goal_left, _ = target + KEEP_DISTANCE * normal
+        if forward > 1.5:
+            # too noisy to correct angle
+            goal_left = 0.0
+        
         cmd = Twist()
-        distance_error = forward - KEEP_DISTANCE
         yaw_error = math.atan2(left, forward)
         distance_margin = 0.1
+        side_margin = 0.05
         y_margin = math.radians(5)
         z_margin = 0.05
         # turn first, then fly: flying at a marker off to the side pushes it out of the picture
         facing = abs(yaw_error) < math.radians(15)
         self.get_logger().info(
             f'marker: forward {forward:.2f} left {left:+.2f} up {up:+.2f} m, '
-            f'yaw error {math.degrees(yaw_error):+.0f} deg', throttle_duration_sec=1.0)
+            f'yaw error {math.degrees(yaw_error):+.0f} deg, goal left {goal_left:+.2f} m',
+            throttle_duration_sec=1.0)
 
-        if abs(distance_error) > distance_margin and facing:
-            cmd.linear.x = limit(KP * distance_error)
+        if abs(goal_forward) > distance_margin and facing:
+            cmd.linear.x = limit(KP * goal_forward)
+        if abs(goal_left) > side_margin:
+            cmd.linear.y = limit(KP_SIDE*goal_left)
         if abs(up) > z_margin:
             cmd.linear.z = limit(KP_Z * up)
         if abs(yaw_error) > y_margin:
@@ -235,16 +244,15 @@ class Mission(Node):
         
         
         self.cmd_vel.publish(cmd)
-        
-        return (abs(distance_error) < distance_margin and abs(up) < z_margin
-        and abs(yaw_error) < y_margin)
-
+        return (abs(goal_forward) < distance_margin and abs(goal_left) < side_margin
+        and abs(up) < z_margin and abs(yaw_error) < y_margin)
+    
     def follow(self):
         t = self.fresh_marker()
         if t is None:
             self.hover()
             return False
-        return self.steer(camera_to_body(t))
+        return self.steer(camera_to_body(t), camera_to_body(self.marker_normal))
 
     def go_home(self):
         """Turn to face (0, 0), then fly straight there with Tello moves."""

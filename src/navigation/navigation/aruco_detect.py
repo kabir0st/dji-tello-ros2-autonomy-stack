@@ -39,6 +39,7 @@ class MarkerDetector:
             return None
         i = max(ours, key=lambda i: cv2.contourArea(corners[i].reshape(4, 2)))  # = closest
         biggest, marker_id = corners[i], int(ids[i][0])
-        ok, _, tvec = cv2.solvePnP(self.corners, biggest.reshape(4, 2), self.K, self.dist,
+        ok, rvec, tvec = cv2.solvePnP(self.corners, biggest.reshape(4, 2), self.K, self.dist,
                                    flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        return (tvec.ravel(), biggest.reshape(4, 2), marker_id) if ok else None
+        normal = cv2.Rodrigues(rvec)[0][:, 2]
+        return (tvec.ravel(), biggest.reshape(4, 2), marker_id, normal) if ok else None
