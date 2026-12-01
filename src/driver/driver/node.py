@@ -112,9 +112,11 @@ class Driver(Node):
     def on_command(self, request, response):
         cmd = request.command.strip()
         word = cmd.split()[0] if cmd else ''
+        # to stop watchdog from sending rc
+        # so everycmd get's executed at full without rc watchdog cancelling
+        self.last_vel_time = None
         if word in ('land', 'emergency'):
             self.landing = True
-            # to stop watchdog from sending rc
             self.last_vel_time = None
         elif word == 'takeoff':
             refusal = self.takeoff_refusal()

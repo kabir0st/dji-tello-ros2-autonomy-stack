@@ -16,21 +16,24 @@ from std_srvs.srv import Trigger
 from navigation.aruco_detect import MarkerDetector
 
 LOST_S = 0.5
-SEARCH_AFTER_S = 1.0
+SEARCH_AFTER_S = 2.0
 DT = 0.1
 # s to wait after a Tello command: 
 # drone steady so late video can caught up
 WAIT_FOR = 0.5
 SEARCH_STEP_DEG = 30
 KP = 0.3
-KP_SIDE = 0.8
-KP_YAW = 2.0
-KP_Z = 1
+KP_SIDE = 0.7
+KP_YAW = 1.8
+KP_Z = 0.5
 # for breaking
 KB = 1.0
 MAX_SPEED = 0.2
-KEEP_DISTANCE = 0.4
+KEEP_DISTANCE = 1.3
 FONT = cv2.FONT_HERSHEY_SIMPLEX
+
+# this is just assumption
+CAMERA_TILT = math.radians(12)
 
 
 class Stop(Exception):
@@ -48,9 +51,10 @@ def rotate(xy, angle):
     return np.array([c * xy[0] - s * xy[1], s * xy[0] + c * xy[1]])
 
 
-def camera_to_body(t):
-    """Camera (x right, y down, z forward) -> drone body (x forward, y left, z up)."""
-    return np.array([t[2], -t[0], -t[1]])
+def camera_to_body(t, tilt):
+    # taking the camera tilt angle and rotating whole view by it
+    c, s = math.cos(tilt), math.sin(tilt)
+    return np.array([c * t[2] - s * t[1], -t[0], -s * t[2] - c * t[1]])
 
 
 def limit(speed):
@@ -75,6 +79,7 @@ class Mission(Node):
         self.speed = np.zeros(2)
 
         self.marker_normal = None
+        self.pitch = 0.0
 
         self.create_subscription(State, '/drone/state', self.on_state, 10)
         self.create_subscription(Image, '/drone/front', self.on_image, 1)
@@ -85,7 +90,7 @@ class Mission(Node):
         self.create_service(Trigger, '/mission/start', self.on_start)
         self.create_service(Trigger, '/mission/stop', self.on_stop)
         self.create_service(Trigger, '/mission/home', self.on_home)
-        self.say('ready: press m in the dashboard to start the mission')
+        self.say('ready: press m')
 
     def on_state(self, msg):
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -93,6 +98,7 @@ class Mission(Node):
         self.state_time, self.yaw = stamp, msg.yaw
         self.speed = np.array([msg.vgx, msg.vgy])
         self.pos += rotate((msg.vgx, msg.vgy), self.heading()) * dt
+        self.pitch = msg.pitch
 
     def on_image(self, msg):
         img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
@@ -114,10 +120,12 @@ class Mission(Node):
             px, _ = cv2.projectPoints(t.reshape(1, 3), np.zeros(3), np.zeros(3), d.K, d.dist)
             u, v = px.ravel().astype(int)
             cv2.circle(img, (u, v), 6, (0, 0, 255), -1)
-            cv2.putText(img, f'{t[2]:.2f} m', (u + 10, v), FONT, 0.7, (0, 0, 255), 2)
+            cv2.putText(img, f'{t[2]:.2f} m, up { camera_to_body(t, self.pitch+CAMERA_TILT)[2]:+.2f}', (u + 10, v), FONT, 0.7,
+                        (0, 0, 255), 2)
         x, y = self.pos
         cv2.putText(img, f'{self.status} | id: {marker_id} | pos {x:+.2f} {y:+.2f} m', (10, 30), FONT, 0.7,
                     (0, 255, 255), 2)
+        
         return img
 
     def send_mission_frame(self, img):
@@ -162,7 +170,7 @@ class Mission(Node):
             self.say('mission done')
         except Stop:
             self.hover()
-            self.say('stopped: hovering (gamepad, or l to land)')
+            self.say('stopped: hovering')
         except RuntimeError as error:
             self.say(f'{error}: landing')
             self.command.call_async(Command.Request(command='land'))
@@ -171,7 +179,7 @@ class Mission(Node):
 
     def mission(self):
         """Take off, search, fly to the marker and stay with it until h, fly home."""
-        # self.call('takeoff')
+        self.call('takeoff')
         # the map starts here; [:] keeps the array on_state adds to
         self.pos[:] = 0  
         # and x = the way the drone faces now
@@ -196,10 +204,12 @@ class Mission(Node):
         left = self.marker is not None and self.marker[0] < 0
         step = SEARCH_STEP_DEG if left else -SEARCH_STEP_DEG
         for _ in range(360 // SEARCH_STEP_DEG):
+            if self.home_requested:
+                return True
             if self.fresh_marker() is not None:
                 self.say(f'follow at {KEEP_DISTANCE} m: h = home')
                 return True
-            self.turn(step)
+            self.turn(step)        
         self.say('no marker after a full turn')
         return False
 
@@ -252,7 +262,10 @@ class Mission(Node):
         if t is None:
             self.hover()
             return False
-        return self.steer(camera_to_body(t), camera_to_body(self.marker_normal))
+        level = CAMERA_TILT + self.pitch
+        return self.steer(
+            camera_to_body(t, level), camera_to_body(self.marker_normal, level)
+        )
 
     def go_home(self):
         """Turn to face (0, 0), then fly straight there with Tello moves."""

@@ -56,7 +56,10 @@ class TelloLink:
                 data, _ = self.cmd_sock.recvfrom(1024)
             except (socket.timeout, OSError):
                 continue
-            text = data.decode('ascii').strip()
+            try:
+                text = data.decode('ascii').strip()
+            except UnicodeDecodeError:
+                continue  # tello sometimes sends binary-protocol packets (0xcc ...); not an SDK reply
             # if someones else is using cmd, just push the msg to queue
             if self._cmd_lock.locked() or self.on_reply is None:
                 self._replies.put(text)
