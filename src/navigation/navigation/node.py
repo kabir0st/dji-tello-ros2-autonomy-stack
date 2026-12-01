@@ -16,17 +16,19 @@ from std_srvs.srv import Trigger
 from navigation.aruco_detect import MarkerDetector
 
 LOST_S = 0.5
+SEARCH_AFTER_S = 1.0
 DT = 0.1
-# s to wait after a Tello command: drone steady, late video caught up
-SETTLE_S = 1.0 
+# s to wait after a Tello command: 
+# drone steady so late video can caught up
+WAIT_FOR = 0.5
 SEARCH_STEP_DEG = 30
-KP = 0.7
-KP_YAW = 1.2
-MAX_SPEED = 0.3
-CLOSE = 0.3
-APPROACH_M = 0.3
-MIN_MOVE_CM = 20
-MAX_MOVE_CM = 100
+KP = 0.3
+KP_YAW = 2.0
+KP_Z = 1
+# for breaking
+KB = 1.0
+MAX_SPEED = 0.2
+KEEP_DISTANCE = 0.4
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
 
@@ -39,7 +41,8 @@ def wrap(angle):
 
 
 def rotate(xy, angle):
-    """Turn a 2D vector by angle (rad, counter-clockwise)."""
+    # ⎡x_map⎤   ⎡cos θ  −sin θ⎤ ⎡vx⎤
+    # ⎣y_map⎦ = ⎣sin θ   cos θ⎦ ⎣vy⎦
     c, s = math.cos(angle), math.sin(angle)
     return np.array([c * xy[0] - s * xy[1], s * xy[0] + c * xy[1]])
 
@@ -50,7 +53,6 @@ def camera_to_body(t):
 
 
 def limit(speed):
-    """Keep a speed within +-MAX_SPEED."""
     return max(-MAX_SPEED, min(MAX_SPEED, speed))
 
 
@@ -69,6 +71,7 @@ class Mission(Node):
         self.running = False
         self.stop_requested = False
         self.home_requested = False
+        self.speed = np.zeros(2)
 
         self.create_subscription(State, '/drone/state', self.on_state, 10)
         self.create_subscription(Image, '/drone/front', self.on_image, 1)
@@ -82,7 +85,6 @@ class Mission(Node):
         self.say('ready: press m in the dashboard to start the mission')
 
     def on_state(self, msg):
-        """10 times a second: the heading, and the position = position + speed x time."""
         stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         dt = stamp - self.state_time if self.state_time else 0.0
         self.state_time, self.yaw = stamp, msg.yaw
@@ -100,8 +102,9 @@ class Mission(Node):
             self.send_mission_frame(self.draw(img.copy(), found))
 
     def draw(self, img, found):
+        marker_id = found[2] if found else None
         if found is not None:
-            t, box = found
+            t, box, _ = found
             d = self.aruco_detector
             cv2.polylines(img, [box.astype(np.int32)], True, (0, 255, 0), 2)
             px, _ = cv2.projectPoints(t.reshape(1, 3), np.zeros(3), np.zeros(3), d.K, d.dist)
@@ -109,7 +112,7 @@ class Mission(Node):
             cv2.circle(img, (u, v), 6, (0, 0, 255), -1)
             cv2.putText(img, f'{t[2]:.2f} m', (u + 10, v), FONT, 0.7, (0, 0, 255), 2)
         x, y = self.pos
-        cv2.putText(img, f'{self.status} | pos {x:+.2f} {y:+.2f} m', (10, 30), FONT, 0.7,
+        cv2.putText(img, f'{self.status} | id: {marker_id} | pos {x:+.2f} {y:+.2f} m', (10, 30), FONT, 0.7,
                     (0, 255, 255), 2)
         return img
 
@@ -165,65 +168,96 @@ class Mission(Node):
     def mission(self):
         """Take off, search, fly to the marker and stay with it until h, fly home."""
         self.call('takeoff')
-        self.pos[:] = 0                # the map starts here; [:] keeps the array on_state adds to
-        self.yaw0 = self.yaw           # and x = the way the drone faces now
-        if self.search() is None:
-            self.say('no marker after a full turn')
+        # the map starts here; [:] keeps the array on_state adds to
+        self.pos[:] = 0  
+        # and x = the way the drone faces now
+        self.yaw0 = self.yaw
+        if not self.search():
             return
-        self.say(f'follow at {APPROACH_M} m: h = home')
         while not self.home_requested:
-            self.follow(APPROACH_M)
+            # marker gone for a while: look around again instead of hovering for ever
+            if time.time() - self.marker_time > SEARCH_AFTER_S and not self.search():
+                return
+            self.follow()
             self.sleep(DT)
         self.hover()
         # stand still before the Tello moves that fly home
-        self.sleep(SETTLE_S) 
+        self.sleep(WAIT_FOR) 
         self.go_home()
 
     def search(self):
+        """Turn in steps until a marker shows. False when a full turn shows none."""
         self.say('search')
+        # turn towards the side the marker was last seen on (camera x < 0 = left)
+        left = self.marker is not None and self.marker[0] < 0
+        step = SEARCH_STEP_DEG if left else -SEARCH_STEP_DEG
         for _ in range(360 // SEARCH_STEP_DEG):
-            t = self.fresh_marker()
-            if t is not None:
-                return t
-            self.turn(-SEARCH_STEP_DEG)
-        return None
+            if self.fresh_marker() is not None:
+                self.say(f'follow at {KEEP_DISTANCE} m: h = home')
+                return True
+            self.turn(step)
+        self.say('no marker after a full turn')
+        return False
 
     def turn(self, deg):
         deg = round(deg)
         if deg:
             self.call(f'ccw {deg}' if deg > 0 else f'cw {-deg}')
 
-    def steer(self, target, distance):
+    def steer(self, target):
         """One control step: face the target, match its height, stay `distance` m from it.
         target = (forward, left, up) in metres, seen from the drone. True when it is there.
         """
         forward, left, up = target
         cmd = Twist()
-        cmd.linear.x = limit(KP * (forward - distance))      # too far: fly forward
-        cmd.linear.z = limit(KP * up)                        # target higher: climb
-        cmd.angular.z = KP_YAW * math.atan2(left, forward)   # target to the left: turn left
-        self.cmd_vel.publish(cmd)
-        return abs(forward - distance) < CLOSE and abs(left) < CLOSE and abs(up) < CLOSE
+        distance_error = forward - KEEP_DISTANCE
+        yaw_error = math.atan2(left, forward)
+        distance_margin = 0.1
+        y_margin = math.radians(5)
+        z_margin = 0.05
+        # turn first, then fly: flying at a marker off to the side pushes it out of the picture
+        facing = abs(yaw_error) < math.radians(15)
+        self.get_logger().info(
+            f'marker: forward {forward:.2f} left {left:+.2f} up {up:+.2f} m, '
+            f'yaw error {math.degrees(yaw_error):+.0f} deg', throttle_duration_sec=1.0)
 
-    def follow(self, distance):
-        """One control step on the marker. Without a fresh reading: hover, never fly blind."""
+        if abs(distance_error) > distance_margin and facing:
+            cmd.linear.x = limit(KP * distance_error)
+        if abs(up) > z_margin:
+            cmd.linear.z = limit(KP_Z * up)
+        if abs(yaw_error) > y_margin:
+            cmd.angular.z = KP_YAW * yaw_error
+
+        # checking for breaking
+        too_fast = self.speed[0] - cmd.linear.x
+        if too_fast > 0.1:
+            cmd.linear.x = limit(cmd.linear.x - KB * too_fast)
+        
+        
+        self.cmd_vel.publish(cmd)
+        
+        return (abs(distance_error) < distance_margin and abs(up) < z_margin
+        and abs(yaw_error) < y_margin)
+
+    def follow(self):
         t = self.fresh_marker()
         if t is None:
             self.hover()
             return False
-        return self.steer(camera_to_body(t), distance)
+        return self.steer(camera_to_body(t))
 
     def go_home(self):
         """Turn to face (0, 0), then fly straight there with Tello moves."""
         x, y = self.pos
         cm = round(math.hypot(x, y) * 100)
         self.say(f'home is {cm} cm away')
-        if cm < MIN_MOVE_CM:
+        min_move = 20
+        if cm < min_move:
             return
         self.call(f'speed {round(MAX_SPEED * 100)}')         # Tello moves as slow as ours
         self.turn(math.degrees(wrap(math.atan2(-y, -x) - self.heading())))
-        while cm >= MIN_MOVE_CM:
-            step = min(cm, MAX_MOVE_CM)
+        while cm >= min_move:
+            step = min(cm, 200)
             self.call(f'forward {step}')
             cm -= step
 
@@ -235,7 +269,7 @@ class Mission(Node):
             time.sleep(DT)
         if not future.result().success:
             raise RuntimeError(f'{command}: {future.result().reply}')
-        self.sleep(SETTLE_S)
+        self.sleep(WAIT_FOR)
 
     def sleep(self, seconds):
         end = time.time() + seconds

@@ -5,7 +5,8 @@ import cv2
 import numpy as np
 import yaml
 
-MARKER_M = 6 * 0.01
+MARKER_SQUARE_SIZE = 18 * 0.01
+MARKER_IDS = (41, 42, 43, 44, 45)
 DICT = cv2.aruco.DICT_4X4_50
 CALIB = 'tello_front_960x720.yaml'
 
@@ -16,7 +17,7 @@ class MarkerDetector:
         params = cv2.aruco.DetectorParameters()
         params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX   # sub-pixel corners
         self.detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(DICT), params)
-        h = MARKER_M / 2
+        h = MARKER_SQUARE_SIZE / 2
         # marker corners in the marker's own frame, in the detector's order: TL, TR, BR, BL
         self.corners = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], np.float32)
 
@@ -33,7 +34,11 @@ class MarkerDetector:
         corners, ids, _ = self.detector.detectMarkers(gray)
         if ids is None:
             return None
-        biggest = max(corners, key=lambda c: cv2.contourArea(c.reshape(4, 2)))   # = closest
+        ours = [i for i in range(len(ids)) if ids[i][0] in MARKER_IDS]
+        if not ours:
+            return None
+        i = max(ours, key=lambda i: cv2.contourArea(corners[i].reshape(4, 2)))  # = closest
+        biggest, marker_id = corners[i], int(ids[i][0])
         ok, _, tvec = cv2.solvePnP(self.corners, biggest.reshape(4, 2), self.K, self.dist,
                                    flags=cv2.SOLVEPNP_IPPE_SQUARE)
-        return (tvec.ravel(), biggest.reshape(4, 2)) if ok else None
+        return (tvec.ravel(), biggest.reshape(4, 2), marker_id) if ok else None
