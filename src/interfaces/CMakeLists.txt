@@ -15,6 +15,8 @@ find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/State.msg"
+  "msg/Landmark.msg"
+  "msg/LandmarkArray.msg"
   "srv/Command.srv"
   DEPENDENCIES std_msgs
 )

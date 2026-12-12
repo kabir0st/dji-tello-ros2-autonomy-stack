@@ -28,7 +28,8 @@ setup(
     },
     entry_points={
         'console_scripts': [
-            'up = navigation.node:main'
+            'up = navigation.node:main',
+            'perception = navigation.perception_node:main',
         ],
     },
 )

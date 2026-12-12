@@ -3,5 +3,6 @@
   <arg name="log_level" default="info"/>
   <node pkg="driver" exec="driver" output="screen" ros_args="--log-level driver:=$(var log_level)"/>
   <node pkg="navigation" exec="up" output="screen"/>
+  <node pkg="navigation" exec="perception" output="screen"/>
   <include file="$(find-pkg-share stack)/launch/joy.xml"/>
 </launch>

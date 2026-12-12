@@ -1,0 +1,18 @@
+panel:
+  length: 1.20          # along x
+  width: 0.60           # along y
+  clearance: 0.70       
+  lowest_part: 0.70
+
+legs:
+  - {name: A, x: 0.015, y: 0.015, tag: 1}
+  - {name: B, x: 0.018, y: 0.585, tag: 2}
+  - {name: C, x: 1.185, y: 0.585, tag: 3}
+  - {name: D, x: 1.185, y: 0.015, tag: 4}
+tag_size: 0.047
+
+flight:
+  altitude: 0.35
+  leg_margin: 0.3
+  # grid square size; the drone flies through the centres
+  spacing: 0.25
