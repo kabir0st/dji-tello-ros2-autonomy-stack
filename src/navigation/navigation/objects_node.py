@@ -13,7 +13,7 @@ from navigation import depth
 from navigation.camera import Camera
 from navigation.pots import PotDetector
 from navigation.site import Site
-from navigation.utils import CAMERA_TILT
+from navigation.utils import CAMERA_TILT, GROUND
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException
@@ -43,6 +43,7 @@ class Objects(Node):
         self.height_pub = self.create_publisher(Float32, '/perception/height', 1)
         self.pots_pub = self.create_publisher(LandmarkArray, '/perception/pots', 1)
         self.debug_pub = self.create_publisher(Image, '/perception/objects', 1)
+        self.depth_pub = self.create_publisher(Image, '/perception/depth', 1)
         self.get_logger().info('objects ready: depth and pots')
 
     def on_state(self, msg):
@@ -52,12 +53,15 @@ class Objects(Node):
         self.height = msg.pose.position.z
 
     def on_front(self, msg):
-        if self.height is None or self.height < 0.15:
-            return      # on the ground: there is no floor in view to measure with
         img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
         pitch, height = self.pitch, self.height      # as they were when the picture came in
+        seen = self.depth.picture(img)
+        if self.depth_pub.get_subscription_count() > 0:
+            self.depth_pub.publish(to_image(coloured(seen), msg.header))
+        if height is None or height < GROUND:
+            return      # on the ground: there is no floor in view to measure with
 
-        points = self.depth.points(self.depth.picture(img), pitch, height)
+        points = self.depth.points(seen, pitch, height)
         ranges = depth.things(points)
         self.things_pub.publish(LaserScan(
             header=msg.header, angle_min=depth.BEARINGS[0], angle_max=depth.BEARINGS[-1],
@@ -72,11 +76,21 @@ class Objects(Node):
             Landmark(kind=Landmark.PLANT, bearing=float(bearing), range=float(distance),
                      height=float(high)) for bearing, distance, high, _ in pots]))
         if self.debug_pub.get_subscription_count() > 0:
-            shown = draw(points, ranges, pots, top)
-            debug = Image(header=msg.header, height=shown.shape[0], width=shown.shape[1],
-                          encoding='bgr8', step=shown.shape[1] * 3)
-            debug.data.frombytes(shown.tobytes())
-            self.debug_pub.publish(debug)
+            self.debug_pub.publish(to_image(draw(points, ranges, pots, top), msg.header))
+
+
+def to_image(img, header):
+    msg = Image(header=header, height=img.shape[0], width=img.shape[1],
+                encoding='bgr8', step=img.shape[1] * 3)
+    msg.data.frombytes(img.tobytes())
+    return msg
+
+
+def coloured(seen):
+    """Colour the model's depths as they come: red = close, blue = far, within each picture."""
+    near = cv2.normalize(-seen, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    img = cv2.applyColorMap(near, cv2.COLORMAP_JET)
+    return cv2.resize(img, (960, 720), interpolation=cv2.INTER_NEAREST)
 
 
 def draw(points, ranges, pots, top):

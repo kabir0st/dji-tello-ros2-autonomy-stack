@@ -17,9 +17,9 @@ from navigation.mission.grid import grid_mode
 from navigation.mission.search import search_mode
 from navigation.occupancy import Occupancy
 from navigation.site import Site
-from navigation.utils import (brake, DT, KP, KP_SIDE, KP_YAW, limit, LOW_BATTERY, MARGIN,
-                              MAX_TURN, MIN_SPEED, STEADY_DEG, STEADY_S, Stop, TAG_RANGE,
-                              WAIT_FOR, wrap)
+from navigation.utils import (brake, DT, GROUND, KP, KP_SIDE, KP_YAW, limit, LOW_BATTERY,
+                              MARGIN, MAX_TURN, MIN_SPEED, STEADY_DEG, STEADY_S, Stop,
+                              TAG_RANGE, WAIT_FOR, wrap)
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
@@ -109,9 +109,8 @@ class Mission(Node):
         stamp = seconds(msg.header.stamp)
         dt = 0.0 if self.state_time is None else stamp - self.state_time
         if dt > 0:
-            # carried by hand the Tello reports no speed: let the legs pull the place along
             self.localizer.move((msg.vgx, msg.vgy), wrap(msg.yaw - self.yaw), dt,
-                                *([0.3] if self.dry else []))
+                                self.drift(msg.tof))
         self.state_time, self.yaw = stamp, msg.yaw
         self.speed = np.array([msg.vgx, msg.vgy])
         self.low_battery = self.low_battery + 1 if msg.battery < LOW_BATTERY else 0
@@ -173,6 +172,14 @@ class Mission(Node):
 
     def sees_things(self):
         return time.time() - self.things_time < 3
+
+    def drift(self, tof):
+        """Return the m/s the drone may move without the Tello seeing it."""
+        if self.dry:
+            # by hand the Tello reports no speed: while a mode runs it is being carried,
+            # so let the legs pull the place along
+            return 0.3 if self.running else 0.0
+        return 0.04 if tof > GROUND else 0.0      # it drifts only in the air
 
     def leg_in_reach(self, reach=TAG_RANGE):
         """Return the leg to look at: the farthest one whose tag can be read from here, or None."""

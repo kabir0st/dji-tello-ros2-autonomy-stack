@@ -33,7 +33,8 @@ MESSAGES = {
     '/mission/log': String,      # what the mission knows and wants, as JSON
     '/rosout': Log,              # the text of every node: also each command and rc the driver sent
 }
-PICTURES = {'/drone/front': 0.2, '/mission/topdown': 1.0, '/perception/objects': 1.0}     # s apart
+PICTURES = {'/drone/front': 0.2, '/mission/topdown': 1.0, '/perception/objects': 1.0,
+            '/perception/depth': 1.0}     # s apart
 
 
 class Recorder(Node):

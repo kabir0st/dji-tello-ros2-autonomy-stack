@@ -42,6 +42,8 @@ MIN_SPEED = 0.1
 GO_TO_S = 60.0
 # %: the driver lets the drone only hover and land below this
 LOW_BATTERY = 20
+# m: the Tello reads 0.10 to the floor when it stands on it; below this it is on the ground
+GROUND = 0.15
 
 # this is just assumption
 CAMERA_TILT = math.radians(12)

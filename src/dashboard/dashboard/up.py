@@ -16,7 +16,8 @@ COMMANDS = {ord('t'): 'takeoff', ord('l'): 'land', ord(' '): 'stop', 8: 'emergen
 TRIGGERS = {13: '/drone/start', ord('g'): '/mission/grid', ord('s'): '/mission/search',
             ord('n'): '/mission/stop'}
 WINDOWS = {'tello': '/drone/front', 'perception': '/perception/debug',
-           'objects': '/perception/objects', 'topdown': '/mission/topdown'}
+           'objects': '/perception/objects', 'depth': '/perception/depth',
+           'topdown': '/mission/topdown'}
 
 
 class MissionControl(Node):
