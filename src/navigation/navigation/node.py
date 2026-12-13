@@ -1,5 +1,6 @@
 from collections import deque
 from functools import partial
+import json
 import math
 from pathlib import Path
 import threading
@@ -10,17 +11,45 @@ from geometry_msgs.msg import PoseStamped, Twist
 from interfaces.msg import Landmark, LandmarkArray, State
 from interfaces.srv import Command
 from navigation import topdown
+from navigation.altitude import Altitude
 from navigation.localizer import Localizer
 from navigation.mission.grid import grid_mode
 from navigation.mission.search import search_mode
+from navigation.occupancy import Occupancy
 from navigation.site import Site
-from navigation.utils import DT, rotate, STEADY_DEG, STEADY_S, Stop, WAIT_FOR, wrap
+from navigation.utils import (brake, DT, KP, KP_SIDE, KP_YAW, limit, LOW_BATTERY, MARGIN,
+                              MAX_TURN, MIN_SPEED, STEADY_DEG, STEADY_S, Stop, TAG_RANGE,
+                              WAIT_FOR, wrap)
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
-from sensor_msgs.msg import Image
+from sensor_msgs.msg import Image, LaserScan
+from std_msgs.msg import Float32, String
 from std_srvs.srv import Trigger
+
+
+class Pot:
+
+    def __init__(self, point, top):
+        self.point = point       # on the map
+        self.top = top           # m above the floor
+        self.weight = 0.0
+        self.times = 0           # pictures it was seen in
+        self.visited = False     # the drone hovered over it, or as close as it could
+        self.gone = False        # it was not there when the drone came to look
+
+    def see(self, point, top, distance):
+        """Average what was seen: close counts more than far, and new more than old."""
+        weight = 1 / distance ** 4
+        self.weight = 0.8 * self.weight + weight
+        self.point += weight / self.weight * (point - self.point)
+        self.top += weight / self.weight * (top - self.top)
+        self.times += 1
+        self.last = time.time()
+
+    def sure(self):
+        return self.times >= 2
 
 
 class Mission(Node):
@@ -29,86 +58,155 @@ class Mission(Node):
         super().__init__('Mission')
         config = Path(get_package_share_directory('navigation')) / 'config'
         self.site = Site(config / 'site.yaml')
+        # dry run (dry:=true): nothing is sent to the drone, you carry it by hand
+        self.dry = self.declare_parameter('dry', False).value
         self.yaw = None            # rad, counter-clockwise +, from the Tello
-        self.yaw0 = 0.0            # yaw at take-off = the take-off frame's x axis
-        self.pos = np.zeros(2)     # drone (x, y) in the take-off frame, from the Tello's speed
+        self.speed = np.zeros(2)   # m/s (forward, left), from the Tello
         self.state_time = None     # time of the last state message
-        self.yaws = deque(maxlen=30)     # (stamp, yaw) of the last 3 s, to date a frame's yaw
-        self.localizer = Localizer(self.site)
-        self.home = None           # the take-off spot in table coordinates, set by find_table
+        self.low_battery = 0       # state messages in a row with the battery too low
+        self.things_time = 0.0     # time of the last picture checked for things in the way
+        self.restart()
         self.status = 'idle'
         self.running = False
         self.stop_requested = False
 
         self.create_subscription(State, '/drone/state', self.on_state, 10)
-        self.create_subscription(LandmarkArray, '/perception/landmarks', self.on_landmarks, 10)
+        self.create_subscription(LandmarkArray, '/perception/landmarks', self.on_legs, 10)
+        self.create_subscription(LaserScan, '/perception/things', self.on_things, 1)
+        self.create_subscription(Float32, '/perception/height', self.on_height_from_top, 1)
+        self.create_subscription(LandmarkArray, '/perception/pots', self.on_pots, 1)
         self.cmd_vel = self.create_publisher(Twist, '/tello/cmd_vel', 10)
         self.command = self.create_client(Command, '/drone/command')
         self.topdown_pub = self.create_publisher(Image, '/mission/topdown', 1)
         self.pose_pub = self.create_publisher(PoseStamped, '/navigation/pose', 10)
+        self.log_pub = self.create_publisher(String, '/mission/log', 10)
         self.create_timer(0.5, self.publish_topdown)
         self.create_service(Trigger, '/mission/grid', partial(self.on_start, grid_mode))
         self.create_service(Trigger, '/mission/search', partial(self.on_start, search_mode))
         self.create_service(Trigger, '/mission/stop', self.on_stop)
-        self.say('ready: g = grid mode, s = search mode')
+        self.say('ready: g = grid mode, s = search mode'
+                 + (' | DRY RUN: nothing is sent to the drone' if self.dry else ''))
 
-    # ---- where the drone is
+    def restart(self):
+        """Start a new map here: the drone is at its origin and the nose points along x."""
+        self.localizer = Localizer(self.site)
+        self.altitude = Altitude()
+        self.grid = Occupancy()
+        self.poses = deque(maxlen=30)     # (stamp, x, y, heading) of the last 3 s
+        self.pots = []
+        # all on the map, for the steps and the topdown picture
+        self.gate = None           # where the drone goes in and out, set by find_table
+        self.lanes = []            # (start, end) of each lane in the order to fly them
+        self.look = 0.0            # the heading to keep the nose at
+        self.height = self.site.altitude      # the height to stay at
+        self.target = None         # the point go_to is flying to now
+        self.reached = []          # the points go_to has arrived at
+        self.trail = []            # where the drone has been
+
+    # ---- what the drone senses
 
     def on_state(self, msg):
-        stamp = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        dt = stamp - self.state_time if self.state_time else 0.0
+        stamp = seconds(msg.header.stamp)
+        dt = 0.0 if self.state_time is None else stamp - self.state_time
+        if dt > 0:
+            # carried by hand the Tello reports no speed: let the legs pull the place along
+            self.localizer.move((msg.vgx, msg.vgy), wrap(msg.yaw - self.yaw), dt,
+                                *([0.3] if self.dry else []))
         self.state_time, self.yaw = stamp, msg.yaw
-        self.yaws.append((stamp, msg.yaw))
-        self.pos += rotate((msg.vgx, msg.vgy), self.heading()) * dt
+        self.speed = np.array([msg.vgx, msg.vgy])
+        self.low_battery = self.low_battery + 1 if msg.battery < LOW_BATTERY else 0
+        self.altitude.see_down(msg.tof, msg.vgz * dt)
+        self.poses.append((stamp, *self.localizer.x))
+        if not self.trail or math.dist(self.localizer.x[:2], self.trail[-1]) > 0.02:
+            self.trail.append(self.localizer.x[:2].copy())
         self.publish_pose(msg.header.stamp)
+        self.publish_log()
 
-    def on_landmarks(self, msg):
-        """Turn each leg in a picture into a point in the take-off frame; fit the table."""
-        yaw = self.steady_yaw(msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9)
-        if yaw is None:
-            return      # turning: the video is late, so the bearings would be off
-        sightings = {}
-        for landmark in msg.landmarks:
-            if landmark.kind == Landmark.POLE:
-                way = yaw - self.yaw0 + landmark.bearing
-                sightings[landmark.id] = self.pos + landmark.range * np.array(
-                    [math.cos(way), math.sin(way)])
-        self.localizer.see(sightings)
-
-    def steady_yaw(self, stamp):
-        """Yaw when a frame was taken, or None if the drone was turning then."""
-        recent = [yaw for t, yaw in self.yaws if stamp - STEADY_S <= t <= stamp]
+    def pose_at(self, header):
+        """Return the pose when a picture was taken, or None if the drone was turning then."""
+        stamp = seconds(header.stamp)
+        recent = [pose for t, *pose in self.poses if stamp - STEADY_S <= t <= stamp]
         if len(recent) < 3:
             return None
-        if max(abs(wrap(yaw - recent[-1])) for yaw in recent) > math.radians(STEADY_DEG):
-            return None
+        most = STEADY_DEG * (3 if self.dry else 1)      # a hand shakes more than the drone
+        if max(abs(wrap(p[2] - recent[-1][2])) for p in recent) > math.radians(most):
+            return None      # the video is late, so the bearings would be off
         return recent[-1]
 
-    def heading(self):
-        return wrap(self.yaw - self.yaw0)
+    def on_legs(self, msg):
+        if self.pose_at(msg.header) is not None:
+            for leg in msg.landmarks:
+                if leg.kind == Landmark.POLE:
+                    self.localizer.see(leg.id, leg.range, leg.bearing)
+
+    def on_things(self, msg):
+        self.things_time = time.time()
+        pose = self.pose_at(msg.header)
+        if pose is not None:
+            bearings = msg.angle_min + msg.angle_increment * np.arange(len(msg.ranges))
+            self.grid.see(pose, bearings, np.array(msg.ranges), msg.range_max)
+
+    def on_height_from_top(self, msg):
+        if self.localizer.under_table():
+            self.altitude.see_top(msg.data)
+
+    def on_pots(self, msg):
+        pose = self.pose_at(msg.header)
+        if pose is None:
+            return
+        for found in msg.landmarks:
+            way = pose[2] + found.bearing
+            point = pose[:2] + found.range * np.array([math.cos(way), math.sin(way)])
+            # the same pot can look 30 % nearer or farther from far away
+            same = [pot for pot in self.pots if self.same_place(pot.point, point)
+                    or math.dist(pot.point, point) < 0.3 * found.range]
+            if same:
+                pot = min(same, key=lambda pot: math.dist(pot.point, point))
+            else:
+                pot = Pot(point, found.height)
+                self.pots.append(pot)
+            pot.see(point, found.height, found.range)
+
+    def same_place(self, a, b):
+        """Return whether two points are too close to tell apart, as unsure as the drone is."""
+        return math.dist(a, b) < 2 * MARGIN + self.localizer.unsure()
+
+    def sees_things(self):
+        return time.time() - self.things_time < 3
+
+    def leg_in_reach(self, reach=TAG_RANGE):
+        """Return the leg to look at: the farthest one whose tag can be read from here, or None."""
+        legs = self.localizer.legs
+        away = np.linalg.norm(legs - self.localizer.x[:2], axis=1)
+        away[away > reach] = 0       # far is good: there a wrong place turns the nose less wrong
+        return legs[away.argmax()] if len(legs) and away.max() > 0.4 else None
 
     def publish_pose(self, stamp):
-        """Publish where the drone is under the table: x, y and heading in table coordinates."""
-        pose = self.localizer.pose(self.pos, self.heading())
-        if pose is None:
-            return      # the table is not found yet
-        x, y, heading = pose
+        """Publish where the drone is on the map; z is its height above the floor."""
+        x, y, heading = self.localizer.x
         msg = PoseStamped()
-        msg.header.stamp, msg.header.frame_id = stamp, 'table'
-        msg.pose.position.x, msg.pose.position.y = x, y
+        msg.header.stamp, msg.header.frame_id = stamp, 'map'
+        msg.pose.position.x, msg.pose.position.y = float(x), float(y)
+        msg.pose.position.z = float(self.altitude.height() or 0.0)
         msg.pose.orientation.z = math.sin(heading / 2)    # a turn of `heading` about z (up)
         msg.pose.orientation.w = math.cos(heading / 2)
         self.pose_pub.publish(msg)
 
+    def publish_log(self):
+        """Publish what the mission knows and wants, for the recorder. Nothing flies from it."""
+        place, altitude = self.localizer, self.altitude
+        self.log_pub.publish(String(data=json.dumps({
+            'status': self.status, 'running': self.running, 'dry': self.dry,
+            'place': place.x, 'unsure': place.unsure(), 'legs_used': place.used,
+            'height': altitude.height(), 'thing_below': altitude.thing, 'climb_sign': altitude.up,
+            'want_height': self.height, 'look': self.look, 'target': self.target,
+            'table': place.table, 'gate': self.gate, 'lanes': self.lanes,
+            'pots': [vars(pot) for pot in self.pots], 'occupied': self.grid.occupied(),
+        }, default=lambda array: array.tolist())))
+
     def publish_topdown(self):
-        if self.yaw is None or self.topdown_pub.get_subscription_count() == 0:
-            return
-        pose = self.localizer.pose(self.pos, self.heading())
-        where = 'drone not placed yet' if pose is None else (
-            f'drone at {pose[0]:+.2f} {pose[1]:+.2f} m, {math.degrees(pose[2]):+.0f} deg')
-        img = topdown.draw(self.site, self.pos, self.heading(), self.localizer.table,
-                           self.localizer.seen, f'{self.localizer.note} | {where}')
-        self.topdown_pub.publish(to_image(img, 'topdown'))
+        if self.yaw is not None and self.topdown_pub.get_subscription_count() > 0:
+            self.topdown_pub.publish(to_image(topdown.draw(self), 'topdown'))
 
     # ---- starting and stopping a mode
 
@@ -126,19 +224,18 @@ class Mission(Node):
 
     def on_stop(self, request, response):
         self.stop_requested = True
-        response.success, response.message = True, 'stopping: the drone hovers'
+        response.success, response.message = True, 'stopping: the drone lands'
         return response
 
     def run(self, mode):
         try:
             mode(self)
-        except Stop:
-            self.hover()
-            self.say('stopped: hovering')
-        except RuntimeError as error:
+        except (Stop, RuntimeError) as error:
             self.say(f'{error}: landing')
-            self.command.call_async(Command.Request(command='land'))
+            if not self.dry:
+                self.command.call_async(Command.Request(command='land'))
         finally:
+            self.target = None
             self.running = False
 
     # ---- helpers for the steps
@@ -150,18 +247,16 @@ class Mission(Node):
     def call(self, command):
         """Send one Tello command and wait for its answer. A refused command lands the drone."""
         self.check_stop()
-        self.get_logger().info(f'-> {command}')
-        future = self.command.call_async(Command.Request(command=command))
-        while not future.done():
-            time.sleep(DT)
-        if not future.result().success:
-            raise RuntimeError(f'{command}: {future.result().reply}')
+        if self.dry:
+            self.say(f'by hand: {command}')
+        else:
+            self.get_logger().info(f'-> {command}')
+            future = self.command.call_async(Command.Request(command=command))
+            while not future.done():
+                time.sleep(DT)
+            if not future.result().success:
+                raise RuntimeError(f'{command}: {future.result().reply}')
         self.sleep(WAIT_FOR)
-
-    def turn(self, deg):
-        deg = round(deg)
-        if deg:
-            self.call(f'ccw {deg}' if deg > 0 else f'cw {-deg}')
 
     def sleep(self, seconds):
         end = time.time() + seconds
@@ -171,10 +266,36 @@ class Mission(Node):
 
     def check_stop(self):
         if self.stop_requested:
-            raise Stop()
+            raise Stop('stopped')
+        if time.time() - self.state_time > 2:
+            raise RuntimeError('no state from the Tello')      # its place is not known any more
+        if self.low_battery > 20 and not self.dry:
+            raise RuntimeError('battery low')      # the driver lets it only hover and land now
 
-    def hover(self):
-        self.cmd_vel.publish(Twist())
+    def steer(self, forward, left, yaw_error):
+        """
+        Fly towards a point given as the drone sees it: m forward, m left, rad still to turn.
+
+        The controller tuned on the marker-follow flights, and the climb that holds the height.
+        A dry run only hovers.
+        """
+        cmd = Twist()
+        if not self.dry:
+            want = np.array([limit(KP * forward), limit(KP_SIDE * left)])
+            if abs(yaw_error) > math.radians(15):
+                want[:] = 0      # turn first, then fly
+            elif 0 < np.linalg.norm(want) < MIN_SPEED:
+                want *= MIN_SPEED / np.linalg.norm(want)
+            cmd.linear.x = brake(want[0], self.speed[0])
+            cmd.linear.y = brake(want[1], self.speed[1])
+            cmd.linear.z = self.altitude.climb(self.height)
+            if abs(yaw_error) > math.radians(5):
+                cmd.angular.z = max(-MAX_TURN, min(MAX_TURN, KP_YAW * yaw_error))
+        self.cmd_vel.publish(cmd)
+
+
+def seconds(stamp):
+    return stamp.sec + stamp.nanosec * 1e-9
 
 
 def to_image(img, frame_id):

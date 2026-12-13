@@ -14,3 +14,6 @@ install*
 
 data/
 build
+
+# downloaded by utils/get_models.sh
+src/navigation/models/

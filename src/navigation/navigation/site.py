@@ -26,27 +26,46 @@ class Site:
         self.altitude = flight['altitude']
         self.leg_margin = flight['leg_margin']
         self.spacing = flight['spacing']
+        self.gate_out = flight['gate_out']
 
-        high = self.lowest_part - CEILING_GAP
-        if not FLOOR_GAP <= self.altitude <= high:
+        self.highest = self.lowest_part - CEILING_GAP         # m, under the table
+        if not FLOOR_GAP <= self.altitude <= self.highest:
             raise ValueError(f'altitude {self.altitude} m is outside the flight band '
-                             f'{FLOOR_GAP:.2f} to {high:.2f} m')
+                             f'{FLOOR_GAP:.2f} to {self.highest:.2f} m')
 
     def corners(self):
         return [(0.0, 0.0), (self.length, 0.0), (self.length, self.width), (0.0, self.width)]
 
-    def waypoints(self):
+    def gate(self, p):
+        """Return the entry point: gate_out outside the middle of the table side closest to p."""
+        length, width, out = self.length, self.width, self.gate_out
+        gates = [(length / 2, -out), (length / 2, width + out),
+                 (-out, width / 2), (length + out, width / 2)]
+        return min(gates, key=lambda gate: math.dist(gate, p))
+
+    def lanes(self, start=(0.0, 0.0)):
+        """
+        Return the lanes over the grid squares, each as (start, end), in the order to fly them.
+
+        They run along the longer side, so the drone changes lane as few times as it can. Each
+        next lane is the one with the closest end, flown from that end.
+        """
         cols = math.ceil(self.length / self.spacing - 1e-9)
         rows = math.ceil(self.width / self.spacing - 1e-9)
         dx, dy = self.length / cols, self.width / rows
-        points = []
-        for r in range(rows):
-            order = range(cols) if r % 2 == 0 else reversed(range(cols))
-            for c in order:
-                p = ((c + 0.5) * dx, (r + 0.5) * dy)
-                if self.is_clear(p):
-                    points.append(p)
-        return points
+        lanes = [[((c + 0.5) * dx, (r + 0.5) * dy) for c in range(cols)] for r in range(rows)]
+        if self.width > self.length:
+            lanes = zip(*lanes)      # lanes along y instead of x
+        lanes = [[p for p in lane if self.is_clear(p)] for lane in lanes]
+        lanes = [(lane[0], lane[-1]) for lane in lanes if lane]
+        lanes += [(end, begin) for begin, end in lanes]      # each one can be flown either way
+        route = []
+        while lanes:
+            lane = min(lanes, key=lambda lane: math.dist(start, lane[0]))
+            lanes = [other for other in lanes if set(other) != set(lane)]
+            route.append(lane)
+            start = lane[1]
+        return route
 
     def is_clear(self, p):
         return bool(np.all(np.linalg.norm(self.legs - p, axis=1) >= self.leg_margin))

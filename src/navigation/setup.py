@@ -12,7 +12,7 @@ setup(
             ['resource/' + package_name]),
         ('share/' + package_name, ['package.xml']),
         ('share/' + package_name + '/config', glob('config/*.yaml')),
-
+        ('share/' + package_name + '/models', glob('models/*.onnx')),
     ],
     package_data={'': ['py.typed']},
     install_requires=['setuptools'],
@@ -30,6 +30,8 @@ setup(
         'console_scripts': [
             'up = navigation.node:main',
             'perception = navigation.perception_node:main',
+            'objects = navigation.objects_node:main',
+            'recorder = navigation.recorder_node:main',
         ],
     },
 )

@@ -1,8 +1,16 @@
 <launch>
   <!-- log_level:=debug also logs every repeated rc and keepalive the driver sends -->
   <arg name="log_level" default="info"/>
+  <!-- dry:=true: the mission sends nothing to the drone, so a mode can be walked through with
+       the motors off, carrying the drone by hand -->
+  <arg name="dry" default="false"/>
   <node pkg="driver" exec="driver" output="screen" ros_args="--log-level driver:=$(var log_level)"/>
-  <node pkg="navigation" exec="up" output="screen"/>
+  <node pkg="navigation" exec="up" output="screen">
+    <param name="dry" value="$(var dry)"/>
+  </node>
   <node pkg="navigation" exec="perception" output="screen"/>
+  <node pkg="navigation" exec="objects" output="screen"/>
+  <!-- writes everything to logs/<date_time>/ in the folder this is started from -->
+  <node pkg="navigation" exec="recorder" output="screen"/>
   <include file="$(find-pkg-share stack)/launch/joy.xml"/>
 </launch>

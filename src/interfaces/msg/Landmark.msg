@@ -8,3 +8,5 @@ int32 id
 float32 bearing
 float32 range
 float32 range_sigma
+# m, the top of it above the floor (PLANT only)
+float32 height

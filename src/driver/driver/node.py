@@ -118,6 +118,8 @@ class Driver(Node):
         if word in ('land', 'emergency'):
             self.landing = True
             self.last_vel_time = None
+            # rc is sticky: without this a land in the middle of a move drifts on the way down
+            self.link.send_rc(0, 0, 0, 0)
         elif word == 'takeoff':
             refusal = self.takeoff_refusal()
             if refusal:

@@ -47,3 +47,9 @@ ros2 run dashboard up
 ```
 
 Click the video window and press `Enter` to connect. The terminal lists the other keys.
+
+
+```
+sudo apt install python3-onnxruntime python3-av
+utils/get_models.sh
+source /opt/ros/lyrical/setup.zsh && colcon build --symlink-install```

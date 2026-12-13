@@ -2,13 +2,27 @@ import math
 
 import numpy as np
 
-# m: how close counts as there. The Tello is not precise, so everything uses this one margin
+# m: the Tello is not precise, so every place on the map (the drone, a waypoint, a leg, a thing,
+# a pot) can be this far off. This close to a waypoint counts as there, and the drone keeps this
+# much free on each side of it
 MARGIN = 0.10
 DT = 0.1
 # s to wait after a Tello command: 
 # drone steady so late video can caught up
 WAIT_FOR = 0.5
-SEARCH_STEP_DEG = 30
+SEARCH_STEP_DEG = 40
+# s to stand still and look after a turn
+LOOK_S = 2.0
+# the legs that place the table; two will do if there are no more in reach
+MIN_LEGS = 3
+# m the place can be off before the drone stops to look at a leg, and before it gives up and lands
+UNSURE = 0.08
+LOST = 0.25
+# m: how far away a leg's tag can be read
+TAG_RANGE = 1.5
+# s over a pot, and m above its top
+HOVER_S = 5.0
+OVER = 0.35
 # a leg sighting counts only if yaw moved less than STEADY_DEG in the STEADY_S before it
 # (the drone was holding still, so the video delay does not matter)
 STEADY_S = 0.5
@@ -16,17 +30,25 @@ STEADY_DEG = 2
 KP = 0.3
 KP_SIDE = 0.7
 KP_YAW = 1.8
-KP_Z = 0.5
+KP_Z = 1.0
 # for breaking
 KB = 1.0
 MAX_SPEED = 0.2
+# rad/s
+MAX_TURN = 1.0
+# the Tello gives its speed in 0.1 m/s steps: slower could read as 0 and we would lose our place
+MIN_SPEED = 0.1
+# s: a move gives up after this and leaves the point out
+GO_TO_S = 60.0
+# %: the driver lets the drone only hover and land below this
+LOW_BATTERY = 20
 
 # this is just assumption
 CAMERA_TILT = math.radians(12)
 
 
 class Stop(Exception):
-    """n was pressed: stop the mission, the drone hovers."""
+    """n was pressed: stop the mission, the drone lands."""
 
 
 def wrap(angle):
@@ -49,3 +71,10 @@ def camera_to_body(t, tilt):
 def limit(speed):
     return max(-MAX_SPEED, min(MAX_SPEED, speed))
 
+
+def brake(cmd, speed):
+    """Push against the motion when the drone flies over 0.1 m/s faster than commanded."""
+    too_fast = speed - cmd
+    if abs(too_fast) > 0.1 and too_fast * speed > 0:
+        cmd = limit(cmd - KB * too_fast)
+    return float(cmd)

@@ -6,13 +6,14 @@ from navigation.utils import camera_to_body
 import numpy as np
 
 DICT = cv2.aruco.DICT_4X4_50
+TAG_OUT = 0.025     # m from the middle of a leg to the tag on its side
 
 
 @dataclass
 class Pole:
     # rad, left positive
     bearing: float 
-    # m, horizontal, from the camera
+    # m, horizontal, from the camera to the middle of the leg
     distance: float       
     # 4 x 2 px, for draw()
     outline: np.ndarray   
@@ -39,9 +40,11 @@ class PoleDetector:
         for quad, tag in zip(quads, [] if ids is None else ids.ravel()):
             if tag in self.names:
                 # where the tag is from the camera, from its known size
-                _, _, t = cv2.solvePnP(self.square, quad, self.camera.K, self.camera.dist,
+                _, turn, t = cv2.solvePnP(self.square, quad, self.camera.K, self.camera.dist,
                                        flags=cv2.SOLVEPNP_IPPE_SQUARE)
-                forward, left, _ = camera_to_body(t.ravel(), self.camera.tilt + pitch)
+                # the middle of the leg is straight behind the tag, whichever side it is on
+                middle = t.ravel() - TAG_OUT * cv2.Rodrigues(turn)[0][:, 2]
+                forward, left, _ = camera_to_body(middle, self.camera.tilt + pitch)
                 poles[self.names[tag]] = Pole(math.atan2(left, forward),
                                               math.hypot(forward, left), quad.reshape(4, 2))
         return poles
