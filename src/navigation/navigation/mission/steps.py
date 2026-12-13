@@ -8,9 +8,10 @@ the drone goes through fly(), so the height is held all the time.
 import math
 import time
 
-from navigation.occupancy import Occupancy, SAFE
+from navigation import orders
+from navigation.occupancy import Occupancy, SAFE, WIDE
 from navigation.utils import (DT, GO_TO_S, LOOK_S, LOST, MARGIN, MIN_LEGS, rotate,
-                              SEARCH_STEP_DEG, TAG_RANGE, UNSURE, wrap)
+                              SEARCH_STEP_DEG, UNSURE, wrap)
 import numpy as np
 
 
@@ -28,7 +29,8 @@ def clear_spot(mission):
     """Return where to hover: here, or close by with more room, the more the less sure it is."""
     here = mission.localizer.x[:2].copy()
     spot = mission.grid.free_spot(here, SAFE + mission.localizer.unsure())
-    return here if spot is None else spot
+    # never back off into a place that was not in a picture: something can be there
+    return here if spot is None or not mission.grid.looked_at(here, spot) else spot
 
 
 def hold(mission, seconds, point=None):
@@ -40,35 +42,25 @@ def hold(mission, seconds, point=None):
 
 
 def takeoff(mission):
-    """Take off, start the map here and go to flight height."""
+    """Take off, start the map here and go to the flight height: the same for the whole flight."""
     mission.call('takeoff')
     mission.restart()
-    change_height(mission, mission.site.altitude)
-
-
-def change_height(mission, height):
-    """Go up or down on the spot, and stay at that height from here on."""
-    mission.say(f'{"by hand: " if mission.dry else ""}going to {height:.2f} m above the floor')
-    mission.height = height
+    height = mission.site.altitude
+    mission.say(f'going to {height:.2f} m above the floor')
     spot = mission.localizer.x[:2].copy()
     end = time.time() + GO_TO_S
-    while not mission.dry:
-        now = mission.altitude.height()
-        if now is not None and abs(now - height) < MARGIN:
-            break
-        if time.time() > end:
+    while abs((mission.altitude.height() or 0) - height) > MARGIN / 2:
+        if time.time() > end and not mission.dry:
             raise RuntimeError(f'cannot get to {height:.2f} m')
         fly(mission, spot, mission.look)
+    mission.grid = Occupancy()      # from higher up the tabletop looked like a wall
 
 
 def face(mission, heading):
     """Turn on the spot to a heading, and keep the nose there from here on."""
     mission.look = wrap(heading)
     spot = clear_spot(mission)
-    deg = math.degrees(wrap(heading - mission.localizer.x[2]))
     close = 15 if mission.dry else 5
-    if mission.dry and abs(deg) > close:
-        mission.say(f'by hand: turn {abs(deg):.0f} deg {"left" if deg > 0 else "right"}')
     end = time.time() + GO_TO_S
     while abs(wrap(heading - mission.localizer.x[2])) > math.radians(close):
         if time.time() > end and not mission.dry:
@@ -97,42 +89,32 @@ def find_table(mission):
     """Look around for the legs, put the table on the map, and set the gate and the lanes."""
     mission.say('looking for the table')
     place, site = mission.localizer, mission.site
-    found = []
+    looks = []
 
     def enough():
-        """Three legs, or two and the last look showed no other: the drone drifts as it turns."""
-        found.append(len(place.sightings))
-        return found[-1] >= MIN_LEGS or found[-2:] == [2, 2]
+        looks.append(place.sightings)
+        place.sightings = {}
+        return len({number for look in looks for number in look}) >= MIN_LEGS
 
-    for _ in range(2):
-        look_around(mission, enough)
-        # the drone drifted while it turned: fly closer and look at each leg seen again
-        seen, place.sightings = place.sightings, {}
-        if not seen:
-            break
-        middle = np.mean([points[-1] for points in seen.values()], axis=0)
-        way = place.x[:2] - middle
-        if not mission.dry:      # by hand it cannot tell that it moves before it has the table
-            go_to(mission, middle + way * min(1, 0.9 / np.linalg.norm(way)))
-        for number, points in reversed(seen.items()):
-            if number not in place.sightings:
-                face_point(mission, points[-1])
-                hold(mission, LOOK_S)
-        if len(place.sightings) >= 2:
-            break
-    if len(place.sightings) < 2:
-        mission.say('no table found')
-        return False
+    # the table is placed from one look: the drone hovered, so what it saw fits together
+    if look_around(mission, enough) and len(looks[-1]) < MIN_LEGS:
+        # not in the same look: turn to the middle between them
+        seen = [points[-1] for look in looks for points in look.values()]
+        face_point(mission, np.mean(seen, axis=0))
+        hold(mission, LOOK_S)
+        enough()
+    place.sightings = looks[-1]
+    if len(place.sightings) < MIN_LEGS:
+        raise RuntimeError('no table found')      # its legs are all that shows where the drone is
+    legs = len(place.sightings)
     wrong = place.place_table()
-    if wrong > 2 * MARGIN:
+    if wrong > MARGIN:
         raise RuntimeError(f'the legs seen are {wrong:.2f} m off those in site.yaml')
-    # what was seen until now is off by the drift: start again, it will be seen again
-    mission.grid, mission.pots = Occupancy(place.legs), []
+    mission.grid = Occupancy(place.legs)
     gate = site.gate(rotate(np.negative(place.table[:2]), -place.table[2]))     # closest to home
     mission.gate = place.on_map(gate)
     mission.lanes = [place.on_map(lane) for lane in site.lanes(gate)]
-    mission.say(f'table found from {len(place.sightings)} legs, {wrong * 100:.0f} cm off')
-    return True
+    mission.say(f'table found from {legs} legs, {wrong * 100:.0f} cm off')
 
 
 def find_leg(mission):
@@ -143,6 +125,18 @@ def find_leg(mission):
     look_around(mission, lambda: mission.localizer.used > used)
     if mission.localizer.unsure() > LOST and not mission.dry:
         raise RuntimeError('lost: no leg seen')
+
+
+def why(mission, at, goal, step):
+    """Say why the drone goes to step and not straight to goal."""
+    way = mission.grid.blocked(at, goal)
+    if way is None or step is goal:
+        return ''
+    ahead, to_step = np.subtract(goal, at), np.subtract(step, at)
+    point = at + ahead * way / max(0.01, np.linalg.norm(ahead))
+    what = 'leg' if mission.grid.to_legs(point) < WIDE else 'obstacle'
+    return orders.around(what, way + WIDE, wrap(math.atan2(*ahead[::-1]) - mission.localizer.x[2]),
+                         ahead[0] * to_step[1] - ahead[1] * to_step[0])
 
 
 def go_to(mission, point):
@@ -157,13 +151,13 @@ def go_to(mission, point):
     text = f'going to {point[0]:.2f} {point[1]:.2f}'
     mission.say(text)
     end = time.time() + GO_TO_S
-    # in the hand the Tello reports no speed: after 3 s without a leg it does not know its place
+    # in the hand only the legs show that it moves: after 3 s without one its place is not known
     most = enough = 0.5 if mission.dry else UNSURE
     while True:
         at = mission.localizer.x[:2]
         goal = mission.grid.free_spot(point)
         step = None if goal is None else mission.grid.next_step(at, goal)
-        mission.target = goal
+        mission.target, mission.why = goal, ''
         if step is None:
             mission.say(f'no way to {point[0]:.2f} {point[1]:.2f}')
             return None
@@ -175,23 +169,26 @@ def go_to(mission, point):
             enough = max(most, 1.5 * mission.localizer.unsure())        # it got no better: go on
             mission.say(text)
         elif mission.sees_things() and not mission.grid.looked_at(at, step):
+            mission.why = 'this way was not looked at yet: looking'
             face_point(mission, step)
-            hold(mission, 2 * LOOK_S)
+            here, stop = mission.localizer.x[:2].copy(), time.time() + 2 * LOOK_S
+            while time.time() < stop and not mission.grid.looked_at(at, step):
+                fly(mission, here, mission.look)
             mission.grid.trust(at, step)
         elif time.time() > end and not mission.dry:      # by hand takes as long as it takes
             mission.say(f'not there after {GO_TO_S:.0f} s')
             return None
         else:
+            mission.why = why(mission, at, goal, step)
             fly(mission, step, mission.look)
 
 
 def go_home(mission):
     """Leave by the gate, fly to the take-off spot, check the place with the table and land."""
-    if mission.gate is not None:
-        go_to(mission, mission.gate)
+    go_to(mission, mission.gate)
     if go_to(mission, (0.0, 0.0)) is None:
         raise RuntimeError('no way home')
-    if mission.leg_in_reach(2 * TAG_RANGE) is not None:
+    if mission.leg_in_reach() is not None:
         face_point(mission, np.mean(mission.localizer.legs, axis=0))
         hold(mission, LOOK_S)
         go_to(mission, (0.0, 0.0))

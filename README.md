@@ -46,7 +46,7 @@ source install/setup.bash
 ros2 run dashboard up
 ```
 
-Click the video window and press `Enter` to connect. The terminal lists the other keys.
+Click the dashboard window and press `Enter` to connect. The terminal lists the other keys.
 
 
 ```

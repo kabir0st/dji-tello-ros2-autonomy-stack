@@ -12,9 +12,11 @@ legs:
 tag_size: 0.047
 
 flight:
-  altitude: 0.35
+  # the whole flight is this far below the tabletop, pots or not
+  below_top: 0.20
   leg_margin: 0.3
-  # how far outside the middle of a table side the gate is: the drone goes in and out there
-  gate_out: 0.5
+  # how far outside the middle of a table side the gate is: the drone goes in and out there. From
+  # 0.50 m up the camera sees a pot only from 0.85 m away, so closer it would miss pots
+  gate_out: 0.9
   # between lanes
   spacing: 0.25

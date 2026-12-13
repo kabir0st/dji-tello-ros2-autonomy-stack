@@ -13,16 +13,15 @@ WAIT_FOR = 0.5
 SEARCH_STEP_DEG = 40
 # s to stand still and look after a turn
 LOOK_S = 2.0
-# the legs that place the table; two will do if there are no more in reach
-MIN_LEGS = 3
+# legs in one look that are enough to place the table
+MIN_LEGS = 2
 # m the place can be off before the drone stops to look at a leg, and before it gives up and lands
 UNSURE = 0.08
 LOST = 0.25
 # m: how far away a leg's tag can be read
-TAG_RANGE = 1.5
-# s over a pot, and m above its top
+TAG_RANGE = 2.0
+# s over a pot
 HOVER_S = 5.0
-OVER = 0.35
 # a leg sighting counts only if yaw moved less than STEADY_DEG in the STEADY_S before it
 # (the drone was holding still, so the video delay does not matter)
 STEADY_S = 0.5
@@ -36,8 +35,12 @@ KB = 1.0
 MAX_SPEED = 0.2
 # rad/s
 MAX_TURN = 1.0
-# the Tello gives its speed in 0.1 m/s steps: slower could read as 0 and we would lose our place
+# slower than this it hardly moves
 MIN_SPEED = 0.1
+# how the drone follows the speed it is told: GAIN of it, after about LAG s. Measured with the leg
+# tags on the flights of 2026-12-13. The Tello's own speed is no use: below 0.1 m/s it reads 0
+GAIN = 0.85
+LAG = 0.4
 # s: a move gives up after this and leaves the point out
 GO_TO_S = 60.0
 # %: the driver lets the drone only hover and land below this
@@ -45,8 +48,8 @@ LOW_BATTERY = 20
 # m: the Tello reads 0.10 to the floor when it stands on it; below this it is on the ground
 GROUND = 0.15
 
-# this is just assumption
-CAMERA_TILT = math.radians(12)
+# measured with the leg tags on the flights of 2026-12-13, +- 1 deg
+CAMERA_TILT = math.radians(10)
 
 
 class Stop(Exception):

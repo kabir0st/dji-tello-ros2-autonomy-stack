@@ -3,7 +3,7 @@ The flight recorder: writes everything the nodes say to one folder per launch.
 
 logs/<date_time>/ in the folder the launch was started from:
   data.jsonl          one line per message: t (time it came in, s), topic, and what was in it
-  front/ topdown/ objects/      the pictures, each with a line in data.jsonl that names the file
+  front/ topdown/ objects/ ...  the pictures, each with a line in data.jsonl that names the file
   site.yaml utils.py  the settings it flew with
 """
 from functools import partial
@@ -24,17 +24,17 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rosidl_runtime_py.convert import message_to_ordereddict
 from sensor_msgs.msg import Image, LaserScan
-from std_msgs.msg import Float32, String
+from std_msgs.msg import String
 
 MESSAGES = {
     '/drone/state': State, '/tello/cmd_vel': Twist, '/navigation/pose': PoseStamped,
     '/perception/landmarks': LandmarkArray, '/perception/things': LaserScan,
-    '/perception/pots': LandmarkArray, '/perception/height': Float32,
+    '/perception/pots': LandmarkArray,
     '/mission/log': String,      # what the mission knows and wants, as JSON
     '/rosout': Log,              # the text of every node: also each command and rc the driver sent
 }
-PICTURES = {'/drone/front': 0.2, '/mission/topdown': 1.0, '/perception/objects': 1.0,
-            '/perception/depth': 1.0}     # s apart
+PICTURES = {'/drone/front': 0.2, '/mission/topdown': 1.0, '/mission/command': 1.0,
+            '/perception/objects': 1.0, '/perception/depth': 1.0}     # s apart
 
 
 class Recorder(Node):

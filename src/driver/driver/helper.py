@@ -13,9 +13,10 @@ def fix_values(raw):
         'roll': DEG * r['roll'],
         'pitch': -DEG * r['pitch'],
         'yaw': -DEG * r['yaw'],
-        'vgx': -DM * r['vgx'],
+        # forward-right-down too: checked against the leg tags on the flight of 2026-12-13
+        'vgx': DM * r['vgx'],
         'vgy': -DM * r['vgy'],
-        'vgz': DM * r['vgz'],
+        'vgz': -DM * r['vgz'],
         # Tello body axes are forward-right-down; ROS is forward-left-up, so flip y and z
         'agx': MG * r['agx'],
         'agy': -MG * r['agy'],

@@ -6,6 +6,7 @@ from navigation.altitude import Altitude
 from navigation.camera import Camera
 from navigation.localizer import Localizer
 from navigation.occupancy import Occupancy
+from navigation.orders import around, words
 from navigation.site import Site
 from navigation.utils import CAMERA_TILT, camera_to_body
 import numpy as np
@@ -33,7 +34,7 @@ def test_table_is_placed_and_legs_pull_the_drone_back():
     assert place.place_table() < 0.03
     assert np.allclose(place.table, TABLE, atol=0.05)
 
-    for _ in range(50):                             # 1 m forward, but the Tello says 0.9 m
+    for _ in range(50):                             # 1 m forward, but it thinks 0.9 m
         place.move((0.18, 0), 0, 0.1)
     assert abs(place.x[0] - 0.9) < 0.01
     assert place.unsure() > 0.08                    # it knows that it does not know
@@ -55,22 +56,29 @@ def test_altitude_is_above_the_floor_not_above_the_pot():
     assert altitude.climb(0.35) < 0
 
 
-@pytest.mark.parametrize('sign', [1, -1])
-def test_altitude_sees_the_edge_of_a_pot_while_the_drone_drops(sign):
+def test_altitude_sees_the_edge_of_a_pot_while_the_drone_drops():
     altitude = Altitude()
     z = 0.90
     for climbed, pot in [(-0.03, 0)] * 18 + [(0, 0.15)] * 5 + [(-0.05, 0)] + [(0, 0)] * 5:
         z += climbed
-        altitude.see_down(z - pot, sign * climbed)      # which sign the Tello gives is not known
+        altitude.see_down(z - pot, climbed)
         assert altitude.height() == pytest.approx(z, abs=0.02)
 
 
-def test_altitude_believes_a_close_tabletop():
+def test_altitude_knows_when_the_sensor_is_covered():
     altitude = Altitude()
-    altitude.see_down(0.35)
-    assert altitude.climb(0.35) == 0
-    altitude.see_top(0.55)
-    assert altitude.climb(0.35) < 0
+    for down in [0.10] * 20:                        # on the floor
+        altitude.see_down(down)
+    assert not altitude.covered()
+    for down in [0.49] * 5 + [0.10] * 8:
+        altitude.see_down(down)
+    assert not altitude.covered()                   # it can be a short look at a pot
+    for down in [0.10] * 5:
+        altitude.see_down(down)
+    assert altitude.covered()
+    altitude.see_down(0.60)
+    assert not altitude.covered()
+    assert altitude.height() == pytest.approx(0.60)
 
 
 def see_box(grid, pose, box, times=3):
@@ -94,7 +102,7 @@ def test_grid_goes_around_and_remembers():
         at = at + step * min(1, 0.05 / max(np.linalg.norm(step), 1e-9))
         way.append(at)
     assert math.dist(at, (2, 0)) < 0.05
-    assert min(math.dist(p, (1, 0)) for p in way) > 0.2
+    assert min(math.dist(p, (1, 0)) for p in way) > 0.3
     see_box(grid, (2, 0, 0), (9, 9, 0.1), times=20)     # looking the other way: still there
     assert len(grid.occupied()) > 0
     see_box(grid, (0, 0, 0), (9, 9, 0.1), times=10)     # looking through it: gone
@@ -162,24 +170,55 @@ def depth(monkeypatch):
     return depth
 
 
-@pytest.mark.parametrize('scale', [0.4, 1.0, 4.0])
-@pytest.mark.parametrize('pitch', [-4, 0, 4])
-def test_depth_finds_things_and_the_tabletop(depth, scale, pitch):
-    camera = Camera(CONFIG / 'tello_front_960x720.yaml', CAMERA_TILT)
-    eye = depth.Depth(None, camera)
-    height, tabletop, pitch = 0.50, 0.70, math.radians(pitch)
-    rays = camera_to_body(eye.rays, camera.tilt + pitch)
+def picture(eye, things, height=0.50, tabletop=0.70):
+    """Return the depths of a floor, a tabletop 1.1 m ahead and things (distance, left, top)."""
+    rays = camera_to_body(eye.rays, eye.tilt)
     with np.errstate(divide='ignore'):
-        picture = np.where(rays[2] < 0, height / -rays[2], (tabletop - height) / rays[2])
-    picture = np.minimum(picture, 6 / rays[0])                       # a wall 6 m away
-    pole = 1.0 / rays[0]                                             # a pole 1 m ahead
-    picture = np.where(np.abs(rays[1] * pole) < 0.04, np.minimum(picture, pole), picture)
+        far = np.where(rays[2] < 0, height / -rays[2], (tabletop - height) / rays[2])
+    wall = 6 / rays[0]
+    far = np.where((rays[2] > 0) & (far * rays[0] < 1.1), wall, np.minimum(far, wall))
+    for distance, left, top in things:
+        at = distance / rays[0]
+        hit = (np.abs(rays[1] * at - left) < 0.06) & (height + rays[2] * at < top)
+        far = np.where(hit, np.minimum(far, at), far)
+    return far
 
-    points = eye.points(picture * scale, pitch, height)
-    ranges = depth.things(points)
-    assert ranges[13] == pytest.approx(1.0, abs=0.05)                # straight ahead
-    assert np.isinf(ranges[[2, 6, 20, 24]]).all()                    # nothing to the sides
-    assert depth.height_from_top(points, height, tabletop) == pytest.approx(height, abs=0.05)
+
+@pytest.mark.parametrize('scale', [0.8, 1.0, 1.6])
+def test_depth_sees_what_is_in_the_way_and_not_what_is_flown_over(depth, scale):
+    eye = depth.Depth(None, Camera(CONFIG / 'tello_front_960x720.yaml', CAMERA_TILT))
+    things = [(1.0, 0.0, 2.0), (1.0, 0.3, 0.30), (1.0, -0.3, 0.45)]     # a pole, a pot, a PC
+    seen = picture(eye, things) * scale
+    ranges = eye.things(*eye.distances(seen, 0.0, 0.50), 0.20)
+    ahead, pot, pc = (round((math.degrees(math.atan2(left, 1.0)) + 26) / 2)
+                      for left in (0, 0.3, -0.3))
+    assert ranges[ahead] == pytest.approx(1.0, abs=0.07)
+    assert ranges[pc] == pytest.approx(1.04, abs=0.07)
+    assert np.isinf(ranges[[2, pot - 1, pot, pot + 1, 24]]).all()     # nor the tabletop
+
+
+@pytest.mark.parametrize('height, pitch', [(0.50, 0), (0.60, 0), (0.50, -8)])
+def test_the_tabletop_is_not_a_wall(depth, height, pitch):
+    eye = depth.Depth(None, Camera(CONFIG / 'tello_front_960x720.yaml', CAMERA_TILT))
+    rays = camera_to_body(eye.rays, eye.tilt + math.radians(pitch))
+    with np.errstate(divide='ignore'):
+        seen = np.where(rays[2] < 0, height / -rays[2], (0.70 - height) / rays[2])
+    rise = rays[2] / rays[0] * 1.1 + height         # how high each point is, 1.1 m ahead
+    edge = (rise > 0.70) & (rise < 0.74)
+    seen = np.where(edge, 1.1 / rays[0], np.minimum(seen, 6 / rays[0]))       # its front edge
+    seen = np.where((seen * rays[0] < 1.1) & (rays[2] > 0), 6 / rays[0], seen)
+    things = eye.things(*eye.distances(seen, math.radians(pitch), height), 0.70 - height)
+    assert np.isinf(things).all()
+
+
+def test_the_order_in_words():
+    assert words((None, 0.4, 0.02, 0.0, 0.1)) == 'FORWARD 0.40 m'
+    assert words((None, 0.4, -0.2, -0.1, 0.0)) == 'DOWN 0.10 m + FORWARD 0.40 m + RIGHT 0.20 m'
+    assert words((None, 0.4, 0.0, 0.0, math.radians(40))) == 'TURN LEFT 40 deg'
+    assert words((None, 0.0, 0.0, 0.0, 0.0)) == 'STAY'
+    assert around('obstacle', 0.8, 0.0, 1.0) == 'obstacle 0.8 m ahead: go around it on the left'
+    assert around('leg', 0.5, math.radians(-95), -1.0) == \
+        'leg 0.5 m right: go around it on the right'
 
 
 def test_pot_distance_from_its_foot(depth):

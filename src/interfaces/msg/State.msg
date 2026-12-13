@@ -2,9 +2,9 @@ std_msgs/Header header
 float32 roll          # rad, + = right side down
 float32 pitch         # rad, + = nose down
 float32 yaw           # rad, CCW-positive
-float32 vgx           # m/s, Tello dm/s x0.1 (0.1 m/s resolution);
-float32 vgy
-float32 vgz
+float32 vgx           # m/s, forward +. In 0.1 m/s steps: slower than that reads as 0
+float32 vgy           # m/s, left +. Both maybe along the nose at power-on, not the nose now
+float32 vgz           # m/s, up +
 float32 agx           # m/s^2, body frame forward-left-up; reads +9.8 on z at rest
 float32 agy           # m/s^2 (y sign follows from the axis flip; check with a roll test)
 float32 agz           # m/s^2

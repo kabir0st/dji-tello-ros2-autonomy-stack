@@ -5,7 +5,6 @@ from navigation.utils import rotate
 import numpy as np
 import yaml
 
-CEILING_GAP = 0.3
 FLOOR_GAP = 0.3
 
 
@@ -23,15 +22,14 @@ class Site:
         self.leg_tags = [leg['tag'] for leg in cfg['legs']]   # ArUco id on each leg
         self.tag_size = cfg['tag_size']                       # m, side of a tag's black square
         flight = cfg['flight']
-        self.altitude = flight['altitude']
+        self.altitude = self.lowest_part - flight['below_top']
         self.leg_margin = flight['leg_margin']
         self.spacing = flight['spacing']
         self.gate_out = flight['gate_out']
 
-        self.highest = self.lowest_part - CEILING_GAP         # m, under the table
-        if not FLOOR_GAP <= self.altitude <= self.highest:
-            raise ValueError(f'altitude {self.altitude} m is outside the flight band '
-                             f'{FLOOR_GAP:.2f} to {self.highest:.2f} m')
+        if self.altitude < FLOOR_GAP:
+            raise ValueError(f'the table is too low: the flight height would be only '
+                             f'{self.altitude:.2f} m')
 
     def corners(self):
         return [(0.0, 0.0), (self.length, 0.0), (self.length, self.width), (0.0, self.width)]

@@ -1,8 +1,8 @@
 """
 Where the drone is on the map, and how sure that is. A small Kalman filter, no ROS code.
 
-The map starts at the take-off spot: x is the way the nose pointed there, y is left. The Tello's
-speed moves the drone on it, and the uncertainty grows with every move. Once the table is placed
+The map starts at the take-off spot: x is the way the nose pointed there, y is left. The speed the
+drone was told moves it, and the uncertainty grows with every move. Once the table is placed
 its legs stay fixed on the map, and each leg seen pulls the drone back to the right place.
 """
 import math
@@ -11,8 +11,7 @@ from navigation.site import place
 from navigation.utils import rotate, wrap
 import numpy as np
 
-# the Tello's speed can be this much wrong: it comes in 0.1 m/s steps, so 0.14 reads as 0.1
-SPEED_ERROR = 0.25
+SPEED_ERROR = 0.25      # the drone flies this much faster or slower than it was told
 
 
 class Localizer:
@@ -26,8 +25,8 @@ class Localizer:
         self.sightings = {}             # {leg number: points it was seen at} until then
         self.used = 0                   # legs seen since then
 
-    def move(self, speed, turn, dt, unknown=0.04):
-        """Move by the Tello's speed (forward, left) and turn; unknown is m/s it cannot see."""
+    def move(self, speed, turn, dt, unknown=0.06):
+        """Move by the speed (forward, left) and turn; unknown is m/s nobody told it to fly."""
         heading = wrap(self.x[2] + turn)
         step = rotate(speed, heading) * dt
         self.x = np.array([*(self.x[:2] + step), heading])
@@ -73,12 +72,6 @@ class Localizer:
     def on_map(self, p):
         """Turn a point, or an (N, 2) array of points, from table coordinates into the map."""
         return place(self.table, p)
-
-    def under_table(self):
-        if self.table is None:
-            return False
-        x, y = rotate(self.x[:2] - self.table[:2], -self.table[2])
-        return 0 < x < self.site.length and 0 < y < self.site.width
 
 
 def fit(a, b):

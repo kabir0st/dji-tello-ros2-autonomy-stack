@@ -18,6 +18,7 @@ LOOKED = 3           # pictures before a place counts as looked at
 DRONE = 0.10         # m from its middle to the tips of the propellers
 TIGHT = DRONE + MARGIN      # m from the middle of a thing to that of the drone: never closer
 SAFE = TIGHT + 0.08  # the same from its side (half a leg, half a cell): closer only if it must
+WIDE = SAFE + 0.15   # the room it takes where there is some: it overshoots when it stops
 
 
 class Occupancy:
@@ -106,14 +107,16 @@ class Occupancy:
 
         It is goal itself if the line to it is free, else a point on the way around. None: no way.
         """
-        if self.free_line(at, goal):
+        if self.blocked(at, goal) is None:
             return goal
         path = self.path(tuple(self.cells(at).tolist()), tuple(self.cells(goal).tolist()))
         if path is None:
             return None
         points = [*(self.centres[cell] for cell in path[2:-1]), goal]
-        # the farthest point with a free line to it. In a tight place: just the next one
-        return next((p for p in points[::-1] if self.free_line(at, p)), points[0])
+        # cut the corners only where that leaves as much room as the path. Else: just the next one
+        room = np.minimum.accumulate(self.clearance(points)) - 0.02
+        return next((p for p, r in zip(points[::-1], room[::-1])
+                     if self.blocked(at, p, max(SAFE, min(WIDE, r))) is None), points[0])
 
     def ahead(self, a, b):
         """Return the (rows, columns) of the first metre of the line from a to b."""
@@ -128,9 +131,11 @@ class Occupancy:
         """Take that metre as looked at, even if a part of it stayed hidden."""
         self.looked[self.ahead(a, b)] = LOOKED
 
-    def free_line(self, a, b):
+    def blocked(self, a, b, room=WIDE):
+        """Return how far along the line from a to b a thing is closer than room, or None."""
         line = np.linspace(a, b, max(2, math.ceil(math.dist(a, b) / 0.05)))
-        return self.clearance(line).min() >= SAFE
+        close = np.flatnonzero(self.clearance(line) < room)
+        return math.dist(a, line[close[0]]) if len(close) else None
 
     def path(self, start, goal):
         """Return the cells of the shortest way from start to goal (A*), or None."""
@@ -152,7 +157,8 @@ class Occupancy:
                 if room < TIGHT and room <= clear[cell[0]][cell[1]]:
                     continue        # blocked; a drone already inside may only go outward
                 # the closer to a thing the dearer, so a tight gap is flown through its middle
-                total = cost[cell] + math.hypot(i, j) * (1 + 100 * max(0, SAFE - room))
+                dear = 100 * max(0, SAFE - room) + 5 * max(0, WIDE - room)
+                total = cost[cell] + math.hypot(i, j) * (1 + dear)
                 if total < cost.get(n, math.inf):
                     cost[n], back[n] = total, cell
                     heapq.heappush(queue, (total + math.dist(n, goal), n))
