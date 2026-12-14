@@ -1,6 +1,7 @@
 """Tests of the ROS-free modules: python3 -m pytest test/test_navigation.py."""
 import math
 from pathlib import Path
+from types import SimpleNamespace
 
 from navigation.altitude import Altitude
 from navigation.camera import Camera
@@ -8,7 +9,8 @@ from navigation.localizer import Localizer
 from navigation.occupancy import Occupancy
 from navigation.orders import around, words
 from navigation.site import Site
-from navigation.utils import CAMERA_TILT, camera_to_body
+from navigation.utils import CAMERA_TILT, camera_to_body, MARGIN, MIN_SPEED, NoTable
+import cv2
 import numpy as np
 import pytest
 
@@ -42,6 +44,13 @@ def test_table_is_placed_and_legs_pull_the_drone_back():
         look(place, (1, 0, 0), rng)
     assert math.dist(place.x[:2], (1, 0)) < 0.05
     assert place.unsure() < 0.04
+
+
+def test_a_table_that_is_not_the_one_in_site_yaml_is_not_placed():
+    place = Localizer(Site(CONFIG / 'site.yaml'))
+    place.sightings = {number: [1.5 * leg] for number, leg in enumerate(place.site.legs)}
+    assert place.place_table() > MARGIN
+    assert place.table is None and len(place.legs) == 0
 
 
 def test_altitude_is_above_the_floor_not_above_the_pot():
@@ -211,6 +220,58 @@ def test_the_tabletop_is_not_a_wall(depth, height, pitch):
     assert np.isinf(things).all()
 
 
+def tag_picture(camera, tags):
+    """Draw tags that face a level camera without distortion: (id, size, distance, left, up)."""
+    from navigation.poles import DICT
+    picture = np.full((camera.height, camera.width), 255, np.uint8)
+    for number, size, distance, left, up in tags:
+        tag = cv2.aruco.generateImageMarker(cv2.aruco.getPredefinedDictionary(DICT), number, 240)
+        h = size / 2
+        corners = [(x, y, distance) for x, y in
+                   ((-left - h, -up - h), (-left + h, -up - h),
+                    (-left + h, -up + h), (-left - h, -up + h))]
+        at = (np.array(corners) / distance @ camera.K.T)[:, :2].astype(np.float32)
+        square = np.array([[0, 0], [240, 0], [240, 240], [0, 240]], np.float32)
+        cv2.warpPerspective(tag, cv2.getPerspectiveTransform(square, at),
+                            (camera.width, camera.height), picture, flags=cv2.INTER_AREA,
+                            borderMode=cv2.BORDER_TRANSPARENT)
+    return cv2.cvtColor(picture, cv2.COLOR_GRAY2BGR)
+
+
+@pytest.mark.parametrize('distance, tags, size', [
+    (2.0, {44: 0.17, 74: 0.05}, 0.17),      # both in the picture: the big one counts
+    (2.0, {74: 0.05}, 0.05),                # each has its own size, so the distance is right
+    (0.5, {44: 0.17, 74: 0.05}, 0.05),      # too close: the big one is cut off
+])
+def test_a_leg_can_have_tags_of_different_sizes(distance, tags, size):
+    from navigation.poles import PoleDetector, TAG_OUT
+    camera = Camera(CONFIG / 'tello_front_960x720.yaml', 0.0)
+    camera.dist = np.zeros(5)
+    up = {44: 0.15, 74: 0.0}                # the small one hangs lower
+    finder = PoleDetector(camera, Site(CONFIG / 'site.yaml'))
+    poles = finder.find(tag_picture(
+        camera, [(number, side, distance, 0.05, up[number]) for number, side in tags.items()]), 0)
+    assert list(poles) == ['A']
+    assert poles['A'].distance == pytest.approx(math.hypot(distance + TAG_OUT, 0.05), rel=0.03)
+    width = np.ptp(poles['A'].outline[:, 0])
+    assert width == pytest.approx(camera.K[0, 0] * size / distance, rel=0.05)
+
+
+def test_the_drone_is_never_told_a_speed_that_it_ignores():
+    node = pytest.importorskip('navigation.node')
+    sent = []
+    mission = SimpleNamespace(
+        speed=np.zeros(2), dry=False, cmd_vel=SimpleNamespace(publish=sent.append),
+        site=SimpleNamespace(altitude=0.85),
+        altitude=SimpleNamespace(climb=lambda altitude: 0.0, height=lambda: 0.85))
+    # as it hung for 45 s short of the gate on the flight of 2026-12-14
+    for forward, left in ((0.08, 0.15), (0.08, -0.02), (0.02, 0.02), (1.0, 0.06)):
+        node.Mission.steer(mission, forward, left, 0.0)
+        for told, error in ((sent[-1].linear.x, forward), (sent[-1].linear.y, left)):
+            assert told == 0 if abs(error) < MARGIN / 2 else told * error > 0
+            assert told == 0 or abs(told) >= MIN_SPEED
+
+
 def test_the_order_in_words():
     assert words((None, 0.4, 0.02, 0.0, 0.1)) == 'FORWARD 0.40 m'
     assert words((None, 0.4, -0.2, -0.1, 0.0)) == 'DOWN 0.10 m + FORWARD 0.40 m + RIGHT 0.20 m'
@@ -236,3 +297,35 @@ def test_pot_distance_from_its_foot(depth):
     assert bearing == pytest.approx(math.atan2(foot[1], foot[0]), abs=0.01)
     assert distance == pytest.approx(np.hypot(*foot) + 0.05, abs=0.03)
     assert 0.15 < top < 0.25                         # 150 px tall at 1.2 m
+
+
+@pytest.mark.parametrize('table', [True, False])
+@pytest.mark.parametrize('there, went_to', [
+    ([True, True, True], [1]),          # only the closest
+    ([True, False, True], [1, 0]),      # the closest is not there: the next one
+    ([False, False, False], [1, 0]),
+])
+def test_search_hovers_over_the_closest_pot_and_comes_home(monkeypatch, table, there, went_to):
+    from navigation.mission import search
+    pots = [SimpleNamespace(point=np.array(point), sure=lambda sure=sure: sure)
+            for point, sure in (((2.0, 0.0), True), ((-1.0, 0.5), True), ((0.9, 0.0), False))]
+    did = []
+
+    def find_table(mission):
+        if not table:
+            raise NoTable('no table found')
+
+    def visit(mission, pot):
+        number = next(k for k, other in enumerate(pots) if other is pot)
+        did.append(number)
+        return there[number]
+
+    monkeypatch.setattr(search, 'takeoff', lambda mission: did.append('takeoff'))
+    monkeypatch.setattr(search, 'find_table', find_table)
+    monkeypatch.setattr(search, 'look_for_pot', lambda mission, done: None)
+    monkeypatch.setattr(search, 'visit', visit)
+    monkeypatch.setattr(search, 'go_home', lambda mission: did.append('home'))
+    search.search_mode(SimpleNamespace(
+        pots=pots, localizer=SimpleNamespace(x=np.zeros(3)), say=lambda text: None,
+        count_publishers=lambda topic: 1))
+    assert did == ['takeoff', *went_to, 'home']

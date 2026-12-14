@@ -10,8 +10,8 @@ import time
 
 from navigation import orders
 from navigation.occupancy import Occupancy, SAFE, WIDE
-from navigation.utils import (DT, GO_TO_S, LOOK_S, LOST, MARGIN, MIN_LEGS, rotate,
-                              SEARCH_STEP_DEG, UNSURE, wrap)
+from navigation.utils import (DT, GO_TO_S, LOOK_S, LOST, MARGIN, MIN_LEGS, NoTable, rotate,
+                              SEARCH_STEP_DEG, SLOW_LOOK_S, UNSURE, wrap)
 import numpy as np
 
 
@@ -19,8 +19,6 @@ def fly(mission, point, heading):
     """Fly for DT towards a point with the nose to a heading. At the point: hover there."""
     x, y, now = mission.localizer.x
     forward, left = rotate(np.subtract(point, (x, y)), -now)
-    if math.hypot(forward, left) < MARGIN / 2:
-        forward, left = 0.0, 0.0
     mission.steer(forward, left, wrap(heading - now))
     mission.sleep(DT)
 
@@ -33,11 +31,11 @@ def clear_spot(mission):
     return here if spot is None or not mission.grid.looked_at(here, spot) else spot
 
 
-def hold(mission, seconds, point=None):
-    """Hover over a point, or where the drone is."""
+def hold(mission, seconds, point=None, ready=lambda: False):
+    """Hover over a point, or where the drone is, for so many seconds or until ready()."""
     point = clear_spot(mission) if point is None else point
     end = time.time() + seconds
-    while time.time() < end:
+    while time.time() < end and not ready():
         fly(mission, point, mission.look)
 
 
@@ -66,6 +64,7 @@ def face(mission, heading):
         if time.time() > end and not mission.dry:
             raise RuntimeError('cannot turn')
         fly(mission, spot, heading)
+    mission.pictures = 0
 
 
 def face_point(mission, point):
@@ -74,11 +73,15 @@ def face_point(mission, point):
     face(mission, math.atan2(y, x))
 
 
-def look_around(mission, done):
-    """Turn in steps, looking each way, until done() says so. False if a full turn did not do."""
+def look_around(mission, done, seconds=LOOK_S, ready=lambda: False):
+    """
+    Turn in steps, looking each way, until done() says so. False if a full turn did not do.
+
+    A look takes so many seconds, or less when ready() says it has seen enough that way.
+    """
     start = mission.localizer.x[2]
     for step in range(1, 360 // SEARCH_STEP_DEG + 1):
-        hold(mission, LOOK_S)
+        hold(mission, seconds, ready=ready)
         if done():
             return True
         face(mission, start + math.radians(step * SEARCH_STEP_DEG))
@@ -86,9 +89,9 @@ def look_around(mission, done):
 
 
 def find_table(mission):
-    """Look around for the legs, put the table on the map, and set the gate and the lanes."""
+    """Look around for the legs and put the table on the map: they show where the drone is."""
     mission.say('looking for the table')
-    place, site = mission.localizer, mission.site
+    place = mission.localizer
     looks = []
 
     def enough():
@@ -105,15 +108,12 @@ def find_table(mission):
         enough()
     place.sightings = looks[-1]
     if len(place.sightings) < MIN_LEGS:
-        raise RuntimeError('no table found')      # its legs are all that shows where the drone is
+        raise NoTable('no table found')
     legs = len(place.sightings)
     wrong = place.place_table()
     if wrong > MARGIN:
-        raise RuntimeError(f'the legs seen are {wrong:.2f} m off those in site.yaml')
+        raise NoTable(f'the legs seen are {wrong:.2f} m off those in site.yaml')
     mission.grid = Occupancy(place.legs)
-    gate = site.gate(rotate(np.negative(place.table[:2]), -place.table[2]))     # closest to home
-    mission.gate = place.on_map(gate)
-    mission.lanes = [place.on_map(lane) for lane in site.lanes(gate)]
     mission.say(f'table found from {legs} legs, {wrong * 100:.0f} cm off')
 
 
@@ -121,9 +121,13 @@ def find_leg(mission):
     """Too unsure of the place: stop and look at a leg, or around if it is not seen."""
     mission.say('unsure of the place: looking for a leg')
     face_point(mission, mission.leg_in_reach())
-    used = mission.localizer.used
-    look_around(mission, lambda: mission.localizer.used > used)
-    if mission.localizer.unsure() > LOST and not mission.dry:
+    enough = mission.localizer.used + 5
+
+    def seen():
+        return mission.localizer.used >= enough
+
+    look_around(mission, seen, ready=seen)
+    if mission.needs_table and mission.localizer.unsure() > LOST and not mission.dry:
         raise RuntimeError('lost: no leg seen')
 
 
@@ -171,7 +175,7 @@ def go_to(mission, point):
         elif mission.sees_things() and not mission.grid.looked_at(at, step):
             mission.why = 'this way was not looked at yet: looking'
             face_point(mission, step)
-            here, stop = mission.localizer.x[:2].copy(), time.time() + 2 * LOOK_S
+            here, stop = mission.localizer.x[:2].copy(), time.time() + SLOW_LOOK_S
             while time.time() < stop and not mission.grid.looked_at(at, step):
                 fly(mission, here, mission.look)
             mission.grid.trust(at, step)
@@ -184,8 +188,7 @@ def go_to(mission, point):
 
 
 def go_home(mission):
-    """Leave by the gate, fly to the take-off spot, check the place with the table and land."""
-    go_to(mission, mission.gate)
+    """Fly to the take-off spot, check the place with the table if there is one, and land."""
     if go_to(mission, (0.0, 0.0)) is None:
         raise RuntimeError('no way home')
     if mission.leg_in_reach() is not None:

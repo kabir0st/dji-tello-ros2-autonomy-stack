@@ -14,7 +14,7 @@ import numpy as np
 CELL = 0.10          # m
 SIZE = 100           # cells: 10 x 10 m with the take-off spot in the middle
 OCCUPIED = 3         # points: two pictures saw something in it
-LOOKED = 3           # pictures before a place counts as looked at
+LOOKED = 2           # pictures before a place counts as looked at
 DRONE = 0.10         # m from its middle to the tips of the propellers
 TIGHT = DRONE + MARGIN      # m from the middle of a thing to that of the drone: never closer
 SAFE = TIGHT + 0.08  # the same from its side (half a leg, half a cell): closer only if it must

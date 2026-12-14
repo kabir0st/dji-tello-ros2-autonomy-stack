@@ -11,12 +11,14 @@ DT = 0.1
 # drone steady so late video can caught up
 WAIT_FOR = 0.5
 SEARCH_STEP_DEG = 40
-# s to stand still and look after a turn
-LOOK_S = 2.0
+# s to stand still and look for legs after a turn
+LOOK_S = 1.0
+# s to wait at most for the slow pictures, of pots and things: about 1.2 a second, 0.75 s late
+SLOW_LOOK_S = 4.0
 # legs in one look that are enough to place the table
 MIN_LEGS = 2
 # m the place can be off before the drone stops to look at a leg, and before it gives up and lands
-UNSURE = 0.08
+UNSURE = 0.15
 LOST = 0.25
 # m: how far away a leg's tag can be read
 TAG_RANGE = 2.0
@@ -35,8 +37,12 @@ KB = 1.0
 MAX_SPEED = 0.2
 # rad/s
 MAX_TURN = 1.0
-# slower than this it hardly moves
-MIN_SPEED = 0.1
+# m/s forward or sideways: it ignores less. On the flights of 2026-12-14 it did not move when told
+# 0.06 forward or 0.12 sideways
+MIN_SPEED = 0.18
+# m/s it drifts while it hovers, as a random walk. On the same flights it was 3 to 5 cm off after
+# 35 to 43 s without a leg: this is twice that
+DRIFT = 0.02
 # how the drone follows the speed it is told: GAIN of it, after about LAG s. Measured with the leg
 # tags on the flights of 2026-12-13. The Tello's own speed is no use: below 0.1 m/s it reads 0
 GAIN = 0.85
@@ -54,6 +60,10 @@ CAMERA_TILT = math.radians(10)
 
 class Stop(Exception):
     """n was pressed: stop the mission, the drone lands."""
+
+
+class NoTable(RuntimeError):
+    """The table was not found: search mode goes on without it, else the drone lands."""
 
 
 def wrap(angle):

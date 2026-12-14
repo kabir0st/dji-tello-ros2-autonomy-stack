@@ -19,8 +19,9 @@ class Site:
         self.lowest_part = panel['lowest_part']
         self.leg_names = [leg['name'] for leg in cfg['legs']]
         self.legs = np.array([[leg['x'], leg['y']] for leg in cfg['legs']], dtype=float)
-        self.leg_tags = [leg['tag'] for leg in cfg['legs']]   # ArUco id on each leg
-        self.tag_size = cfg['tag_size']                       # m, side of a tag's black square
+        # {ArUco id: (name of its leg, side of its black square in m)}
+        self.tags = {tag: (leg['name'], size)
+                     for leg in cfg['legs'] for tag, size in leg['tags'].items()}
         flight = cfg['flight']
         self.altitude = self.lowest_part - flight['below_top']
         self.leg_margin = flight['leg_margin']

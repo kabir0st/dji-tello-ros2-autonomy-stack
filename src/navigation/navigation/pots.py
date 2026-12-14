@@ -14,7 +14,7 @@ import numpy as np
 SIZE = 640
 POTTED_PLANT = 58
 SURE = 0.4               # score a detection needs
-FARTHEST = 3.0           # m
+FARTHEST = 4.0           # m: from the take-off spot to the far end of the table
 
 
 class PotDetector:

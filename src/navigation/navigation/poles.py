@@ -5,7 +5,7 @@ import cv2
 from navigation.utils import camera_to_body
 import numpy as np
 
-DICT = cv2.aruco.DICT_4X4_50
+DICT = cv2.aruco.DICT_4X4_100     # ids 0 to 99
 TAG_OUT = 0.025     # m from the middle of a leg to the tag on its side
 
 
@@ -23,30 +23,36 @@ class PoleDetector:
 
     def __init__(self, camera, site):
         self.camera = camera    # navigation.camera.Camera
-        self.names = dict(zip(site.leg_tags, site.leg_names))   # tag id -> leg name
+        self.tags = site.tags
         params = cv2.aruco.DetectorParameters()
         params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         self.detector = cv2.aruco.ArucoDetector(cv2.aruco.getPredefinedDictionary(DICT), params)
-        h = site.tag_size / 2
-        # tag corners in the tag's own frame, in the detector's order: TL, TR, BR, BL
-        self.square = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], np.float32)
+        # corners of a tag of size 1 in its own frame, in the detector's order: TL, TR, BR, BL
+        self.square = np.array([[-1, 1, 0], [1, 1, 0], [1, -1, 0], [-1, -1, 0]], np.float32) / 2
         self.rejected = ()      # squares in the last frame that did not read as a tag
 
     def find(self, bgr, pitch):
-        """Return {leg name: Pole} for the legs in the frame. pitch in rad, + = nose down."""
+        """
+        Return {leg name: Pole} for the legs in the frame. pitch in rad, + = nose down.
+
+        With more than one tag of a leg in the frame the one that looks biggest counts: it gives
+        the best distance.
+        """
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
         quads, ids, self.rejected = self.detector.detectMarkers(gray)
         poles = {}
-        for quad, tag in zip(quads, [] if ids is None else ids.ravel()):
-            if tag in self.names:
+        found = zip(quads, [] if ids is None else ids.ravel())
+        for quad, tag in sorted(found, key=lambda each: cv2.contourArea(each[0])):
+            if tag in self.tags:
+                name, size = self.tags[tag]
                 # where the tag is from the camera, from its known size
-                _, turn, t = cv2.solvePnP(self.square, quad, self.camera.K, self.camera.dist,
-                                       flags=cv2.SOLVEPNP_IPPE_SQUARE)
+                _, turn, t = cv2.solvePnP(self.square * size, quad, self.camera.K,
+                                          self.camera.dist, flags=cv2.SOLVEPNP_IPPE_SQUARE)
                 # the middle of the leg is straight behind the tag, whichever side it is on
                 middle = t.ravel() - TAG_OUT * cv2.Rodrigues(turn)[0][:, 2]
                 forward, left, _ = camera_to_body(middle, self.camera.tilt + pitch)
-                poles[self.names[tag]] = Pole(math.atan2(left, forward),
-                                              math.hypot(forward, left), quad.reshape(4, 2))
+                poles[name] = Pole(math.atan2(left, forward), math.hypot(forward, left),
+                                   quad.reshape(4, 2))      # the biggest comes last and stays
         return poles
 
 

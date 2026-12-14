@@ -8,7 +8,7 @@ its legs stay fixed on the map, and each leg seen pulls the drone back to the ri
 import math
 
 from navigation.site import place
-from navigation.utils import rotate, wrap
+from navigation.utils import DRIFT, MARGIN, rotate, wrap
 import numpy as np
 
 SPEED_ERROR = 0.25      # the drone flies this much faster or slower than it was told
@@ -25,7 +25,7 @@ class Localizer:
         self.sightings = {}             # {leg number: points it was seen at} until then
         self.used = 0                   # legs seen since then
 
-    def move(self, speed, turn, dt, unknown=0.06):
+    def move(self, speed, turn, dt, unknown=DRIFT):
         """Move by the speed (forward, left) and turn; unknown is m/s nobody told it to fly."""
         heading = wrap(self.x[2] + turn)
         step = rotate(speed, heading) * dt
@@ -55,10 +55,16 @@ class Localizer:
         self.used += 1
 
     def place_table(self):
-        """Put the table on the map where its legs were seen. Return the fit error in m."""
+        """
+        Put the table on the map where its legs were seen. Return the fit error in m.
+
+        With an error over MARGIN these are not the legs in site.yaml: no table is put there.
+        """
         numbers = sorted(self.sightings)
         seen = [np.median(self.sightings[number], axis=0) for number in numbers]
         table, rms = fit(self.site.legs[numbers], seen)
+        if rms > MARGIN:
+            return rms
         self.legs = place(table, self.site.legs)
         # the fit is not exact: let the next sightings move the drone, mostly its heading
         self.P = self.P + np.diag([0.05, 0.05, math.radians(8)]) ** 2

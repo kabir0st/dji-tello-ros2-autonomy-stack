@@ -7,12 +7,13 @@ drone: it goes into self.thing. The floor is the farthest surface, so self.thing
 """
 import math
 
-from navigation.utils import KP_Z, limit, MARGIN, MIN_SPEED
+from navigation.utils import KP_Z, limit, MARGIN
 
 STEP = 0.07          # m: a change this much off from the climb is an edge
 TOO_LOW = MARGIN     # m above whatever is below: never go lower
 FARTHEST = 5.0       # m: the Tello sends nonsense above this when it sees no floor
 NEAREST = 0.10       # m: it never reads less, also when something covers the sensor
+MIN_CLIMB = 0.1      # m/s
 
 
 class Altitude:
@@ -54,4 +55,4 @@ class Altitude:
         if altitude < height and self.down < TOO_LOW:
             return 0.0
         speed = limit(KP_Z * (altitude - height))
-        return math.copysign(max(abs(speed), MIN_SPEED), speed)
+        return math.copysign(max(abs(speed), MIN_CLIMB), speed)

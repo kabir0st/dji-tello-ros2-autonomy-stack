@@ -1,22 +1,20 @@
+# seen from the mats (take-off side): x goes away from the mats, y goes left
 panel:
-  length: 1.20          # along x
-  width: 0.60           # along y
-  clearance: 0.70       
-  lowest_part: 0.70
+  length: 1.82
+  width: 1.45
+  clearance: 1.28
+  lowest_part: 1.28
 
+# tags: {id: size}, as many as you like on a leg. The size is the side of the black square in m:
+# measure it on the print, a wrong size puts the leg at a wrong distance
 legs:
-  - {name: A, x: 0.015, y: 0.015, tag: 1}
-  - {name: B, x: 0.018, y: 0.585, tag: 2}
-  - {name: C, x: 1.185, y: 0.585, tag: 3}
-  - {name: D, x: 1.185, y: 0.015, tag: 4}
-tag_size: 0.047
+  - {name: A, x: 0.02, y: 0.05, tags: {44: 0.17, 74: 0.05}}      # near right
+  - {name: B, x: 0.02, y: 1.40, tags: {43: 0.17, 73: 0.05}}      # near left
+  - {name: C, x: 1.80, y: 1.40, tags: {42: 0.17, 72: 0.05}}      # far left
+  - {name: D, x: 1.80, y: 0.05, tags: {41: 0.17, 71: 0.05}}      # far right
 
 flight:
-  # the whole flight is this far below the tabletop, pots or not
-  below_top: 0.20
-  leg_margin: 0.3
-  # how far outside the middle of a table side the gate is: the drone goes in and out there. From
-  # 0.50 m up the camera sees a pot only from 0.85 m away, so closer it would miss pots
+  below_top: 0.43      # flies at 0.85 m: the leg tags hang at 0.90 m and must stay in the picture
+  leg_margin: 0.5
   gate_out: 0.9
-  # between lanes
   spacing: 0.25

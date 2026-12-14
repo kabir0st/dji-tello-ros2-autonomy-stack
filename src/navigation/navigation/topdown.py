@@ -10,7 +10,7 @@ import cv2
 from navigation.occupancy import CELL
 import numpy as np
 
-SIZE = 600       # px, the picture is square
+SIZE = 1000       # px, the picture is square
 SCALE = 100      # px per metre
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHITE, GREY, RED, GREEN = (255, 255, 255), (160, 160, 160), (60, 60, 255), (0, 220, 0)

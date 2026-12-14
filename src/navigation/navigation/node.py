@@ -17,7 +17,7 @@ from navigation.mission.grid import grid_mode
 from navigation.mission.search import search_mode
 from navigation.occupancy import Occupancy
 from navigation.site import Site
-from navigation.utils import (brake, DT, GAIN, GROUND, KP, KP_SIDE, KP_YAW, LAG, limit,
+from navigation.utils import (brake, DRIFT, DT, GAIN, GROUND, KP, KP_SIDE, KP_YAW, LAG, limit,
                               LOW_BATTERY, MARGIN, MAX_TURN, MIN_SPEED, STEADY_DEG, STEADY_S,
                               Stop, TAG_RANGE, WAIT_FOR, wrap)
 import numpy as np
@@ -36,8 +36,8 @@ class Pot:
         self.top = top           # m above the floor
         self.weight = 0.0
         self.times = 0           # pictures it was seen in
+        self.last = 0.0          # time of the last of them
         self.visited = False     # the drone hovered over it, or as close as it could
-        self.gone = False        # it was not there when the drone came to look
 
     def see(self, point, top, distance):
         """Average what was seen: close counts more than far, and new more than old."""
@@ -100,9 +100,11 @@ class Mission(Node):
         self.grid = Occupancy()
         self.poses = deque(maxlen=30)     # (stamp, x, y, heading) of the last 3 s
         self.pots = []
+        self.pictures = 0          # pictures checked for pots since the last turn
         # all on the map, for the steps and the topdown picture
-        self.gate = None           # where the drone goes in and out, set by find_table
-        self.lanes = []            # (start, end) of each lane in the order to fly them
+        self.gate = None           # where grid mode goes in and out
+        self.lanes = []            # (start, end) of each lane of grid mode, in the order to fly
+        self.needs_table = True    # lands when no leg is found; search mode flies on
         self.look = 0.0            # the heading to keep the nose at
         self.target = None         # the point go_to is flying to now
         self.reached = []          # the points go_to has arrived at
@@ -160,18 +162,21 @@ class Mission(Node):
         pose = self.pose_at(msg.header)
         if pose is None:
             return
+        others = self.pots[:]        # two pots in one picture are never the same pot
         for found in msg.landmarks:
             way = pose[2] + found.bearing
             point = pose[:2] + found.range * np.array([math.cos(way), math.sin(way)])
             # the same pot can look 30 % nearer or farther from far away
-            same = [pot for pot in self.pots if self.same_place(pot.point, point)
+            same = [pot for pot in others if self.same_place(pot.point, point)
                     or math.dist(pot.point, point) < 0.3 * found.range]
             if same:
                 pot = min(same, key=lambda pot: math.dist(pot.point, point))
+                others.remove(pot)
             else:
                 pot = Pot(point, found.height)
                 self.pots.append(pot)
             pot.see(point, found.height, found.range)
+        self.pictures += 1           # last: the mission thread looks at the pots when it changes
 
     def same_place(self, a, b):
         """Return whether two points are too close to tell apart, as unsure as the drone is."""
@@ -184,7 +189,7 @@ class Mission(Node):
         """Return the m/s the drone may move without having been told to."""
         if self.dry and self.running:
             return 0.3      # it is being carried: let the legs pull the place along
-        return 0.06 if flying else 0.0      # measured on the flights of 2026-12-13
+        return DRIFT if flying else 0.0
 
     def leg_in_reach(self, reach=TAG_RANGE):
         """Return the leg to look at: the farthest one whose tag can be read from here, or None."""
@@ -304,8 +309,11 @@ class Mission(Node):
         want = np.array([limit(KP * forward), limit(KP_SIDE * left)])
         if abs(yaw_error) > math.radians(15):
             want[:] = 0      # turn first, then fly
-        elif 0 < np.linalg.norm(want) < MIN_SPEED:
-            want *= MIN_SPEED / np.linalg.norm(want)
+        else:
+            # forward and sideways each on its own: the drone ignores a slow one, however fast the
+            # other is
+            want = np.copysign(np.maximum(np.abs(want), MIN_SPEED), want)
+            want[np.abs([forward, left]) < MARGIN / 2] = 0
         cmd.linear.x = brake(want[0], self.speed[0])
         cmd.linear.y = brake(want[1], self.speed[1])
         cmd.linear.z = self.altitude.climb(self.site.altitude)
