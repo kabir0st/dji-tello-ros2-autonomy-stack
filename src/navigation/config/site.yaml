@@ -1,20 +1,17 @@
-# seen from the mats (take-off side): x goes away from the mats, y goes left
 panel:
-  length: 1.82
-  width: 1.45
+  length: 1.40      # along x
+  width: 1.80       # along y
   clearance: 1.28
   lowest_part: 1.28
 
-# tags: {id: size}, as many as you like on a leg. The size is the side of the black square in m:
-# measure it on the print, a wrong size puts the leg at a wrong distance
 legs:
-  - {name: A, x: 0.02, y: 0.05, tags: {44: 0.17, 74: 0.05}}      # near right
-  - {name: B, x: 0.02, y: 1.40, tags: {43: 0.17, 73: 0.05}}      # near left
-  - {name: C, x: 1.80, y: 1.40, tags: {42: 0.17, 72: 0.05}}      # far left
-  - {name: D, x: 1.80, y: 0.05, tags: {41: 0.17, 71: 0.05}}      # far right
+  - {name: A, x: 0.02, y: 0.05, tags: {41: 0.17}}                # near left
+  - {name: B, x: 1.38, y: 0.05, tags: {42: 0.17, 45: 0.17}}      # near right
+  - {name: C, x: 1.38, y: 1.75, tags: {43: 0.17}}                # far right
+  - {name: D, x: 0.02, y: 1.75, tags: {44: 0.17, 71: 0.044}}     # far left
 
 flight:
-  below_top: 0.43      # flies at 0.85 m: the leg tags hang at 0.90 m and must stay in the picture
-  leg_margin: 0.5
-  gate_out: 0.9
-  spacing: 0.25
+  below_top: 0.43
+  lanes: 1            # 1: in and back out over the middle. 2: in over one lane, out over the other
+  gate_out: 0.9       # m in front of the table where a lane starts
+  turn_before: 0.4    # m before the far side where a lane ends (2 lanes: 0.6)

@@ -11,7 +11,7 @@ import time
 from navigation import orders
 from navigation.occupancy import Occupancy, SAFE, WIDE
 from navigation.utils import (DT, GO_TO_S, LOOK_S, LOST, MARGIN, MIN_LEGS, NoTable, rotate,
-                              SEARCH_STEP_DEG, SLOW_LOOK_S, UNSURE, wrap)
+                              SEARCH_STEP_DEG, SLOW_LOOK_S, UNSURE, WATCH_DEG, wrap)
 import numpy as np
 
 
@@ -131,6 +131,12 @@ def find_leg(mission):
         raise RuntimeError('lost: no leg seen')
 
 
+def off_the_nose(mission, point):
+    """Return how many degrees a point on the map is to the side of the nose."""
+    x, y = np.subtract(point, mission.localizer.x[:2])
+    return math.degrees(abs(wrap(math.atan2(y, x) - mission.look)))
+
+
 def why(mission, at, goal, step):
     """Say why the drone goes to step and not straight to goal."""
     way = mission.grid.blocked(at, goal)
@@ -143,12 +149,13 @@ def why(mission, at, goal, step):
                          ahead[0] * to_step[1] - ahead[1] * to_step[0])
 
 
-def go_to(mission, point):
+def go_to(mission, point, leg=None):
     """
     Fly to a point, around the things on the map.
 
     The drone turns to the way only if that was never in a picture. Once it knows the way is
-    free it can fly with the nose to a leg, so it always knows where it is.
+    free it can fly with the nose to a leg, so it always knows where it is: give one to keep the
+    nose on it.
     Return where the drone got to: the point, or the closest free spot if something is on it.
     None if there is no way, or not in GO_TO_S. The point may move while the drone flies to it.
     """
@@ -179,6 +186,8 @@ def go_to(mission, point):
             while time.time() < stop and not mission.grid.looked_at(at, step):
                 fly(mission, here, mission.look)
             mission.grid.trust(at, step)
+        elif leg is not None and off_the_nose(mission, leg) > WATCH_DEG:
+            face_point(mission, leg)
         elif time.time() > end and not mission.dry:      # by hand takes as long as it takes
             mission.say(f'not there after {GO_TO_S:.0f} s')
             return None

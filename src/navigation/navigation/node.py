@@ -7,19 +7,22 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_share_directory
+import cv2
 from geometry_msgs.msg import PoseStamped, Twist
 from interfaces.msg import Landmark, LandmarkArray, State
 from interfaces.srv import Command
 from navigation import orders, topdown
 from navigation.altitude import Altitude
+from navigation.camera import Camera
 from navigation.localizer import Localizer
 from navigation.mission.grid import grid_mode
 from navigation.mission.search import search_mode
 from navigation.occupancy import Occupancy
-from navigation.site import Site
-from navigation.utils import (brake, DRIFT, DT, GAIN, GROUND, KP, KP_SIDE, KP_YAW, LAG, limit,
-                              LOW_BATTERY, MARGIN, MAX_TURN, MIN_SPEED, STEADY_DEG, STEADY_S,
-                              Stop, TAG_RANGE, WAIT_FOR, wrap)
+from navigation.site import FLOOR_GAP, Site
+from navigation.slide import EVERY, Slide
+from navigation.utils import (brake, CAMERA_TILT, DRIFT, DT, GAIN, GROUND, KP, KP_SIDE, KP_YAW,
+                              LAG, limit, LOW_BATTERY, MARGIN, MAX_TURN, MIN_SPEED, STEADY_DEG,
+                              STEADY_S, Stop, TAG_RANGE, WAIT_FOR, wrap)
 import numpy as np
 import rclpy
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
@@ -58,6 +61,8 @@ class Mission(Node):
         super().__init__('Mission')
         config = Path(get_package_share_directory('navigation')) / 'config'
         self.site = Site(config / 'site.yaml')
+        self.camera = Camera(config / 'tello_front_960x720.yaml', CAMERA_TILT)
+        cv2.setNumThreads(2)       # for the slide: more take twice the CPU and are no faster
         # dry run (dry:=true): nothing is sent to the drone, you carry it by hand as it says
         self.dry = self.declare_parameter('dry', False).value
         self.yaw = None            # rad, counter-clockwise +, from the Tello
@@ -75,6 +80,7 @@ class Mission(Node):
         self.why = ''              # why it does not go straight to the target
 
         self.create_subscription(State, '/drone/state', self.on_state, 10)
+        self.create_subscription(Image, '/drone/front', self.on_front, 1)
         self.create_subscription(LandmarkArray, '/perception/landmarks', self.on_legs, 10)
         self.create_subscription(LaserScan, '/perception/things', self.on_things, 1)
         self.create_subscription(LandmarkArray, '/perception/pots', self.on_pots, 1)
@@ -97,13 +103,13 @@ class Mission(Node):
         """Start a new map here: the drone is at its origin and the nose points along x."""
         self.localizer = Localizer(self.site)
         self.altitude = Altitude()
+        self.slide = Slide(self.camera)
         self.grid = Occupancy()
         self.poses = deque(maxlen=30)     # (stamp, x, y, heading) of the last 3 s
         self.pots = []
         self.pictures = 0          # pictures checked for pots since the last turn
         # all on the map, for the steps and the topdown picture
-        self.gate = None           # where grid mode goes in and out
-        self.lanes = []            # (start, end) of each lane of grid mode, in the order to fly
+        self.path = []             # the points grid mode flies to, in that order
         self.needs_table = True    # lands when no leg is found; search mode flies on
         self.look = 0.0            # the heading to keep the nose at
         self.target = None         # the point go_to is flying to now
@@ -124,7 +130,9 @@ class Mission(Node):
             # the driver stops the drone when nothing was sent for 0.3 s
             told = self.told if flying and time.time() - self.told_time < 0.3 else np.zeros(2)
             self.speed = self.speed + (GAIN * told - self.speed) * min(1, dt / LAG)
-            self.localizer.move(self.speed, wrap(msg.yaw - self.yaw), dt, self.drift(flying))
+            slide = self.slide.speed if stamp - self.slide.time < 1 else 0.0     # 0: no video
+            self.localizer.move(self.speed + (0, slide), wrap(msg.yaw - self.yaw), dt,
+                                self.drift(flying))
         self.state_time, self.yaw = stamp, msg.yaw
         self.low_battery = self.low_battery + 1 if msg.battery < LOW_BATTERY else 0
         self.altitude.see_down(msg.tof, msg.vgz * dt)
@@ -133,6 +141,15 @@ class Mission(Node):
             self.trail.append(self.localizer.x[:2].copy())
         self.publish_pose(msg.header.stamp)
         self.publish_log()
+
+    def on_front(self, msg):
+        taken = seconds(msg.header.stamp)
+        if taken - self.slide.time < EVERY:
+            return
+        height = self.altitude.height() or 0
+        pose = self.pose_at(msg.header) if height > FLOOR_GAP else None
+        img = np.frombuffer(msg.data, np.uint8).reshape(msg.height, msg.width, 3)
+        self.slide.see(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), taken, pose, height)
 
     def pose_at(self, header):
         """Return the pose when a picture was taken, or None if the drone was turning then."""
@@ -219,7 +236,8 @@ class Mission(Node):
             'sensor_covered': altitude.covered(),
             'want_height': self.site.altitude, 'look': self.look, 'target': self.target,
             'order': orders.words(self.order), 'why': self.why, 'speed': self.speed,
-            'table': place.table, 'gate': self.gate, 'lanes': self.lanes,
+            'slide': self.slide.speed,
+            'table': place.table, 'path': self.path,
             'pots': [vars(pot) for pot in self.pots], 'occupied': self.grid.occupied(),
         }, default=lambda array: array.tolist())))
 

@@ -11,7 +11,9 @@ from navigation.site import place
 from navigation.utils import DRIFT, MARGIN, rotate, wrap
 import numpy as np
 
-SPEED_ERROR = 0.25      # the drone flies this much faster or slower than it was told
+# the drone flies this much off from what it was told. On 2026-12-14 it slid 0.35 m sideways in 5 s
+# of flying forward, into a leg, and the Tello said 0 m/s sideways
+SPEED_ERROR = 0.4
 
 
 class Localizer:

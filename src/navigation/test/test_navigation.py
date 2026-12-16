@@ -9,6 +9,7 @@ from navigation.localizer import Localizer
 from navigation.occupancy import Occupancy
 from navigation.orders import around, words
 from navigation.site import Site
+from navigation.slide import FASTEST, Slide
 from navigation.utils import CAMERA_TILT, camera_to_body, MARGIN, MIN_SPEED, NoTable
 import cv2
 import numpy as np
@@ -51,6 +52,16 @@ def test_a_table_that_is_not_the_one_in_site_yaml_is_not_placed():
     place.sightings = {number: [1.5 * leg] for number, leg in enumerate(place.site.legs)}
     assert place.place_table() > MARGIN
     assert place.table is None and len(place.legs) == 0
+
+
+def test_a_panel_that_does_not_fit_the_legs_is_refused(tmp_path):
+    text = (CONFIG / 'site.yaml').read_text()
+    site = Site(CONFIG / 'site.yaml')
+    wrong = text.replace(f'width: {site.width:.2f}', 'width: 1.45')      # flown on 2026-12-14
+    assert wrong != text
+    (tmp_path / 'site.yaml').write_text(wrong)
+    with pytest.raises(ValueError, match='outside the panel'):
+        Site(tmp_path / 'site.yaml')
 
 
 def test_altitude_is_above_the_floor_not_above_the_pot():
@@ -156,19 +167,74 @@ def test_the_drone_keeps_10_cm_free_on_each_side(gap, free):
         assert grid.clearance([grid.centres[cell] for cell in path]).min() >= 0.2
 
 
-@pytest.mark.parametrize('turn', [0.0, 0.3, 0.8])
-def test_every_lane_end_can_be_reached_on_the_desk(turn):
+HOMES = [(0.6, -1.9), (-1.9, 0.8), (3.2, 0.8), (0.6, 3.6)]      # outside each side of the table
+
+
+@pytest.mark.parametrize('home', HOMES)
+@pytest.mark.parametrize('lanes', [1, 2])
+def test_the_path_goes_straight_in_and_out_far_from_the_legs(lanes, home):
     site = Site(CONFIG / 'site.yaml')
-    place = Localizer(site)
-    place.table = (0.8, -0.5, turn)
-    grid = Occupancy(place.on_map(site.legs))
-    for home in ((0.6, -1.5), (-1.5, 0.3), (2.6, 0.3), (0.6, 2.0)):
-        gate = site.gate(home)
-        stops = [gate, *(end for lane in site.lanes(gate) for end in lane), gate]
-        stops = [place.on_map(stop) for stop in stops]
-        for a, b in zip(stops, stops[1:]):
-            assert grid.next_step(a, b) is not None
-            assert np.allclose(grid.free_spot(b), b)
+    site.lanes = lanes
+    start, far_end, last_end, out = site.path(home)
+    assert math.dist(home, start) < math.dist(home, far_end)
+    assert math.dist(home, start) <= math.dist(home, out)        # first the lane closest to home
+    assert np.allclose(far_end - start, last_end - out)          # both lanes go the same way
+    assert np.allclose(start, out) == (lanes == 1)
+    grid = Occupancy(site.legs)
+    for a, b in ((start, far_end), (far_end, last_end), (last_end, out)):
+        assert grid.clearance(np.linspace(a, b, 50)).min() > 0.44
+        assert grid.blocked(a, b) is None                        # straight, not around a leg
+
+
+def floor_picture(camera, pose, height=0.85):
+    """Return the front picture over a speckled floor, from (x, y, heading)."""
+    from navigation.site import place as put
+    rng = np.random.default_rng(0)
+    floor = cv2.GaussianBlur(rng.integers(0, 255, (800, 800), np.uint8), (0, 0), 2)     # 2 cm
+    floor = cv2.normalize(floor, None, 0, 255, cv2.NORM_MINMAX)
+    v, u = np.mgrid[:camera.height, :camera.width].astype(float)
+    K = camera.K
+    ray = camera_to_body(((u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones(u.shape)),
+                         camera.tilt)
+    on_floor = put(pose, (ray[:2] * height / np.maximum(-ray[2], 0.01)).reshape(2, -1).T)
+    cells = (on_floor * 100 + 400).reshape(*u.shape, 2).astype(np.float32)
+    return cv2.remap(floor, cells[..., 0], cells[..., 1], cv2.INTER_LINEAR)
+
+
+def fly_over(poses, told, change=lambda n, img: img):
+    """Return the slide found on a flight over these places, when the map has it at told."""
+    slide = Slide(Camera(CONFIG / 'tello_front_960x720.yaml', CAMERA_TILT))
+    for n, (pose, on_map) in enumerate(zip(poses, told)):
+        slide.see(change(n, floor_picture(slide.camera, pose)), 0.2 * n, on_map, 0.85)
+    return slide
+
+
+def test_a_slide_to_the_side_is_seen_on_the_floor():
+    told = [(0.03 * n, 0, 0) for n in range(8)]                     # 0.15 m/s forward
+    assert abs(fly_over(told, told).speed) < 0.01
+    slid = [(x, -0.014 * n, 0) for n, (x, *_) in enumerate(told)]   # and 0.07 m/s to the right
+    # the map never hears of it here, so the speed found keeps growing up to the limit
+    assert fly_over(slid[:2], told[:2]).speed == pytest.approx(-0.035, abs=0.01)
+    assert fly_over(slid, told).speed == -FASTEST
+
+
+def test_a_turn_is_not_a_slide():
+    told = [(0, 0, math.radians(n)) for n in range(6)]
+    assert abs(fly_over(told, told).speed) < 0.015
+
+
+def test_the_slide_fades_when_the_floor_does_not_tell():
+    def somebody_walks_by(n, img):
+        img[:, 100 + 30 * n:580 + 30 * n] = np.roll(img, 30 * n, axis=1)[:, 100:580]
+        return img
+
+    still = [(0, 0, 0)] * 8
+    assert abs(fly_over(still, still, somebody_walks_by).speed) < 0.02
+    slide = fly_over([(0, 0, 0), (0, 0.014, 0)], still)
+    assert slide.speed > 0.02
+    for n in range(10):
+        slide.see(np.zeros((720, 960), np.uint8), 1 + n, None, 0.85)      # turning
+    assert slide.speed < 0.005
 
 
 @pytest.fixture
@@ -248,7 +314,8 @@ def test_a_leg_can_have_tags_of_different_sizes(distance, tags, size):
     camera = Camera(CONFIG / 'tello_front_960x720.yaml', 0.0)
     camera.dist = np.zeros(5)
     up = {44: 0.15, 74: 0.0}                # the small one hangs lower
-    finder = PoleDetector(camera, Site(CONFIG / 'site.yaml'))
+    site = SimpleNamespace(tags={44: ('A', 0.17), 74: ('A', 0.05)})
+    finder = PoleDetector(camera, site)
     poles = finder.find(tag_picture(
         camera, [(number, side, distance, 0.05, up[number]) for number, side in tags.items()]), 0)
     assert list(poles) == ['A']

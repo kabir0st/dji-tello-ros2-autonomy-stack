@@ -10,11 +10,11 @@ import cv2
 from navigation.occupancy import CELL
 import numpy as np
 
-SIZE = 1000       # px, the picture is square
-SCALE = 100      # px per metre
+SIZE = 500       # px, the picture is square
+SCALE = 50      # px per metre
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 WHITE, GREY, RED, GREEN = (255, 255, 255), (160, 160, 160), (60, 60, 255), (0, 220, 0)
-BLUE, MAGENTA, YELLOW, ORANGE = (255, 160, 0), (255, 0, 255), (0, 255, 255), (0, 140, 255)
+BLUE, YELLOW, ORANGE = (255, 160, 0), (0, 255, 255), (0, 140, 255)
 
 
 def px(xy):
@@ -47,15 +47,11 @@ def draw(mission):
         cv2.polylines(img, [corners], True, (200, 200, 200), 1)
         for name, leg in zip(mission.site.leg_names, place.legs):
             mark(leg, cv2.MARKER_TILTED_CROSS, RED, name)
-    for start, end in mission.lanes:
-        cv2.line(img, px(start), px(end), BLUE, 1)
-    for number, stop in enumerate((end for lane in mission.lanes for end in lane), 1):
-        cv2.putText(img, str(number), px(stop), FONT, 0.35, BLUE, 1)
+    if len(mission.path):
+        cv2.polylines(img, [np.array([px(p) for p in mission.path])], False, BLUE, 1)
     for point in mission.reached:
         cv2.circle(img, px(point), 3, GREEN, -1)
     mark((0, 0), cv2.MARKER_SQUARE, WHITE, 'home')
-    if mission.gate is not None:
-        mark(mission.gate, cv2.MARKER_DIAMOND, MAGENTA, 'gate')
     for number, pot in enumerate(mission.pots, 1):
         if pot.sure():
             mark(pot.point, cv2.MARKER_STAR, GREEN if pot.visited else YELLOW, f'pot {number}')
@@ -68,13 +64,15 @@ def draw(mission):
     cv2.line(img, px((x, y)), px(nose), GREEN, 2)
     cv2.circle(img, px((x, y)), int(2 * place.unsure() * SCALE), GREEN, 1)    # 95 % sure
 
+    slide = mission.slide.speed
     lines = [f'{"DRY RUN | " if mission.dry else ""}{mission.status}',
              f'x {x:+.2f} y {y:+.2f} m, {math.degrees(heading):+.0f} deg, '
-             f'+-{place.unsure() * 100:.0f} cm | height {mission.altitude.height() or 0:.2f} m']
+             f'+-{place.unsure() * 100:.0f} cm | height {mission.altitude.height() or 0:.2f} m | '
+             f'slides {abs(slide):.2f} m/s {"left" if slide > 0 else "right"}']
     if not mission.sees_things():
         lines.append('NO DEPTH: things in the way are not seen')
     for row, line in enumerate(lines):
         cv2.putText(img, line, (10, 20 + 18 * row), FONT, 0.45, WHITE, 1)
-    cv2.putText(img, 'orange: in the way | red: legs | blue: lanes | green: drone, way flown',
+    cv2.putText(img, 'orange: in the way | red: legs | blue: path | green: drone, way flown',
                 (10, SIZE - 10), FONT, 0.4, GREY, 1)
     return img

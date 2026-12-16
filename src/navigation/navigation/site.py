@@ -24,10 +24,13 @@ class Site:
                      for leg in cfg['legs'] for tag, size in leg['tags'].items()}
         flight = cfg['flight']
         self.altitude = self.lowest_part - flight['below_top']
-        self.leg_margin = flight['leg_margin']
-        self.spacing = flight['spacing']
+        self.lanes = flight['lanes']
         self.gate_out = flight['gate_out']
+        self.turn_before = flight['turn_before']
 
+        if (self.legs < 0).any() or (self.legs > (self.length, self.width)).any():
+            raise ValueError('site.yaml: a leg is outside the panel, are length (x) and width (y) '
+                             'the wrong way around?')
         if self.altitude < FLOOR_GAP:
             raise ValueError(f'the table is too low: the flight height would be only '
                              f'{self.altitude:.2f} m')
@@ -35,43 +38,23 @@ class Site:
     def corners(self):
         return [(0.0, 0.0), (self.length, 0.0), (self.length, self.width), (0.0, self.width)]
 
-    def gate(self, p):
-        """Return the entry point: gate_out outside the middle of the table side closest to p."""
-        length, width, out = self.length, self.width, self.gate_out
-        gates = [(length / 2, -out), (length / 2, width + out),
-                 (-out, width / 2), (length + out, width / 2)]
-        return min(gates, key=lambda gate: math.dist(gate, p))
-
-    def lanes(self, start=(0.0, 0.0)):
+    def path(self, p):
         """
-        Return the lanes over the grid squares, each as (start, end), in the order to fly them.
+        Return the 4 points to fly: in, the far end, the far end of the last lane, and out.
 
-        They run along the longer side, so the drone changes lane as few times as it can. Each
-        next lane is the one with the closest end, flown from that end.
+        The drone goes in and out through the table side closest to p. The lanes run from there
+        to the other side, with as much room next to them as between them. The first lane is the
+        one closest to p. With one lane it flies to the far end and back over the middle.
         """
-        cols = math.ceil(self.length / self.spacing - 1e-9)
-        rows = math.ceil(self.width / self.spacing - 1e-9)
-        dx, dy = self.length / cols, self.width / rows
-        lanes = [[((c + 0.5) * dx, (r + 0.5) * dy) for c in range(cols)] for r in range(rows)]
-        if self.width > self.length:
-            lanes = zip(*lanes)      # lanes along y instead of x
-        lanes = [[p for p in lane if self.is_clear(p)] for lane in lanes]
-        lanes = [(lane[0], lane[-1]) for lane in lanes if lane]
-        lanes += [(end, begin) for begin, end in lanes]      # each one can be flown either way
-        route = []
-        while lanes:
-            lane = min(lanes, key=lambda lane: math.dist(start, lane[0]))
-            lanes = [other for other in lanes if set(other) != set(lane)]
-            route.append(lane)
-            start = lane[1]
-        return route
-
-    def is_clear(self, p):
-        return bool(np.all(np.linalg.norm(self.legs - p, axis=1) >= self.leg_margin))
-
-    def is_clear_path(self, a, b, step=0.02):
-        n = math.ceil(math.dist(a, b) / step) + 1
-        return all(self.is_clear(p) for p in np.linspace(a, b, n))
+        corners = np.array(self.corners())
+        sides = zip(corners, np.roll(corners, -1, axis=0))
+        a, b = min(sides, key=lambda side: math.dist(np.mean(side, axis=0), p))
+        across = rotate(b - a, math.pi / 2) / math.dist(a, b)       # 1 m into the table
+        depth = abs(across @ (self.length, self.width))
+        lanes = [a + (b - a) * n / (self.lanes + 1) for n in range(1, self.lanes + 1)]
+        lanes.sort(key=lambda lane: math.dist(lane, p))
+        out, end = -self.gate_out * across, (depth - self.turn_before) * across
+        return np.array([lanes[0] + out, lanes[0] + end, lanes[-1] + end, lanes[-1] + out])
 
 
 def place(T, p):

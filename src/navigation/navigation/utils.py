@@ -22,6 +22,8 @@ UNSURE = 0.15
 LOST = 0.25
 # m: how far away a leg's tag can be read
 TAG_RANGE = 2.0
+# deg a leg may be off the nose while the drone flies: the camera sees 27 deg to each side
+WATCH_DEG = 18
 # s over a pot
 HOVER_S = 5.0
 # a leg sighting counts only if yaw moved less than STEADY_DEG in the STEADY_S before it

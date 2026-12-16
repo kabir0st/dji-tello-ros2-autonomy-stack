@@ -16,6 +16,7 @@ SIZE = 100           # cells: 10 x 10 m with the take-off spot in the middle
 OCCUPIED = 3         # points: two pictures saw something in it
 LOOKED = 2           # pictures before a place counts as looked at
 DRONE = 0.10         # m from its middle to the tips of the propellers
+AHEAD = 0.6          # m of its way that must have been looked at: it stops in 0.2 m
 TIGHT = DRONE + MARGIN      # m from the middle of a thing to that of the drone: never closer
 SAFE = TIGHT + 0.08  # the same from its side (half a leg, half a cell): closer only if it must
 WIDE = SAFE + 0.15   # the room it takes where there is some: it overshoots when it stops
@@ -119,16 +120,16 @@ class Occupancy:
                      if self.blocked(at, p, max(SAFE, min(WIDE, r))) is None), points[0])
 
     def ahead(self, a, b):
-        """Return the (rows, columns) of the first metre of the line from a to b."""
-        b = a + np.subtract(b, a) / max(1, math.dist(a, b))
+        """Return the (rows, columns) of the first AHEAD m of the line from a to b."""
+        b = a + np.subtract(b, a) * min(1, AHEAD / max(0.01, math.dist(a, b)))
         return tuple(self.cells(np.linspace(a, b, 20)).T)
 
     def looked_at(self, a, b):
-        """Return whether enough pictures show that metre: a thing in it would be on the map."""
+        """Return whether enough pictures show that part: a thing in it would be on the map."""
         return (self.looked[self.ahead(a, b)] >= LOOKED).all()
 
     def trust(self, a, b):
-        """Take that metre as looked at, even if a part of it stayed hidden."""
+        """Take that part as looked at, even if a part of it stayed hidden."""
         self.looked[self.ahead(a, b)] = LOOKED
 
     def blocked(self, a, b, room=WIDE):
