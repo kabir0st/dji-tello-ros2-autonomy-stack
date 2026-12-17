@@ -1,7 +1,5 @@
 """
-The slow eyes: things in the way and plant pots, a few times a second.
-
-It is a process of its own, so that the models never hold up the leg tags or the flying.
+Finds objects in depth and yolo is a process of its own, so that the models never hold up the leg tags or the flying.
 """
 from pathlib import Path
 

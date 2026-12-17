@@ -1,10 +1,3 @@
-"""
-How high the drone is above the floor, and how fast to climb to stay at its height. No ROS code.
-
-The Tello measures down to whatever is below it, so over a pot it reads short, and the Tello
-itself climbs. A jump in that reading is the edge of a thing on the floor, not a move of the
-drone: it goes into self.thing. The floor is the farthest surface, so self.thing is never below 0.
-"""
 import math
 
 from navigation.utils import KP_Z, limit, MARGIN

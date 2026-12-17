@@ -36,7 +36,7 @@ KP_YAW = 1.8
 KP_Z = 1.0
 # for breaking
 KB = 1.0
-MAX_SPEED = 0.2
+MAX_SPEED = 0.25
 # rad/s
 MAX_TURN = 1.0
 # m/s forward or sideways: it ignores less. On the flights of 2026-12-14 it did not move when told
@@ -56,7 +56,6 @@ LOW_BATTERY = 20
 # m: the Tello reads 0.10 to the floor when it stands on it; below this it is on the ground
 GROUND = 0.15
 
-# measured with the leg tags on the flights of 2026-12-13, +- 1 deg
 CAMERA_TILT = math.radians(10)
 
 

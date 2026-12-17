@@ -1,9 +1,6 @@
 """
-Where the drone is on the map, and how sure that is. A small Kalman filter, no ROS code.
-
-The map starts at the take-off spot: x is the way the nose pointed there, y is left. The speed the
-drone was told moves it, and the uncertainty grows with every move. Once the table is placed
-its legs stay fixed on the map, and each leg seen pulls the drone back to the right place.
+The map starts at the take-off spot
+x is front, y is left
 """
 import math
 
@@ -11,8 +8,7 @@ from navigation.site import place
 from navigation.utils import DRIFT, MARGIN, rotate, wrap
 import numpy as np
 
-# the drone flies this much off from what it was told. On 2026-12-14 it slid 0.35 m sideways in 5 s
-# of flying forward, into a leg, and the Tello said 0 m/s sideways
+
 SPEED_ERROR = 0.4
 
 
@@ -28,7 +24,13 @@ class Localizer:
         self.used = 0                   # legs seen since then
 
     def move(self, speed, turn, dt, unknown=DRIFT):
-        """Move by the speed (forward, left) and turn; unknown is m/s nobody told it to fly."""
+        """
+        Predict step: move the drone on the map by the speed it was told to fly.
+
+        speed is (forward, left) in m/s in the drone's frame, turn is the change in heading
+        in rad, and dt is the time step in s. unknown is the drift in m/s that no command
+        explains. The uncertainty grows with it and with SPEED_ERROR of the speed.
+        """
         heading = wrap(self.x[2] + turn)
         step = rotate(speed, heading) * dt
         self.x = np.array([*(self.x[:2] + step), heading])

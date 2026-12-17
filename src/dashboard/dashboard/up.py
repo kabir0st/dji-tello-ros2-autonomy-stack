@@ -10,17 +10,21 @@ from rclpy.node import Node
 from sensor_msgs.msg import Image
 from std_srvs.srv import Trigger
 
-HELP = ('keys: Enter: start | t: takeoff | l: land | Space: stop | Backspace: EMERGENCY\n'
-        '      g: grid mode | s: search mode | n: stop the mode (land) | q: quit\n'
-        '      l, Space and Backspace also stop the mode')
+HELP = ('t: takeoff | l: land | Space: stop/hover | Backspace: EMERGENCY\n'
+        '      g: grid mode | s: search mode | n: stop the mode (land) | q: quit\n')
+
 COMMANDS = {ord('t'): 'takeoff', ord('l'): 'land', ord(' '): 'stop', 8: 'emergency'}
 TRIGGERS = {13: '/drone/start', ord('g'): '/mission/grid', ord('s'): '/mission/search',
             ord('n'): '/mission/stop'}
+
 # all in one window, three next to each other
-PICTURES = {'tello': '/drone/front', 'perception': '/perception/debug',
-            'topdown': '/mission/topdown', 'command': '/mission/command',
+# 'tello': '/drone/front', 
+# 'command': '/mission/command',
+
+PICTURES = {'perception': '/perception/debug',
+            'topdown': '/mission/topdown', 
             'objects': '/perception/objects', 'depth': '/perception/depth'}
-COLUMNS, ROWS = 3, 2
+COLUMNS, ROWS = 2, 2
 WIDTH, HEIGHT = 640, 480      # px of one picture in the window
 
 

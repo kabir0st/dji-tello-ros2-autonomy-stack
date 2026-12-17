@@ -91,7 +91,7 @@ class Mission(Node):
         self.orders_pub = self.create_publisher(Image, '/mission/command', 1)
         self.pose_pub = self.create_publisher(PoseStamped, '/navigation/pose', 10)
         self.log_pub = self.create_publisher(String, '/mission/log', 10)
-        self.create_timer(0.5, self.publish_topdown)
+        self.create_timer(0.2, self.publish_topdown)
         self.create_timer(0.2, self.publish_orders)
         self.create_service(Trigger, '/mission/grid', partial(self.on_start, grid_mode))
         self.create_service(Trigger, '/mission/search', partial(self.on_start, search_mode))

@@ -1,10 +1,3 @@
-"""
-Depth from the front camera, only to see what is in the way. No ROS code.
-
-Depth Anything V2 (small, indoor) gives every pixel a distance. A thing is in the way if it is
-CLOSE and in the part of the picture that shows the flying height (BAND). What stays below BAND is
-low enough to fly over, what is only above it (the tabletop) is flown under.
-"""
 import cv2
 from navigation.utils import camera_to_body
 import numpy as np
@@ -12,20 +5,19 @@ import onnxruntime
 
 SIZE = 518                       # px, the model takes a square picture
 EVERY = 7                        # use every 7th pixel: 74 x 74 points are plenty
-# the part of the picture that counts, from its bottom (0) to its top (1). Tuned on the pictures
-# of the flight of 2026-12-13, from 0.50 m up: a pile of cushions 0.35 m tall stays below 0.55 and
-# a 0.43 m PC reaches over it; the tabletop, 0.20 m above the drone, is above 0.85
+
 BAND = (0.55, 0.85)
 UNDER = 0.05                     # m below the tabletop: what is higher than that is flown under
 CLOSE = 1.2                      # m: farther things do not matter yet
 NEAR = 0.4                       # m: what is closer reads far too close, so it is put here
 BEARINGS = np.radians(np.arange(-26, 27, 2))       # the directions things are looked for in
+# image net dataset for Dinov2
 MEAN = np.array([0.485, 0.456, 0.406])
 STD = np.array([0.229, 0.224, 0.225])
 
 
 def load(path):
-    """Open a model. Four threads: the rest of the laptop has to fly the drone."""
+    """Open a model. Four threads"""
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 4
     return onnxruntime.InferenceSession(str(path), options, providers=['CPUExecutionProvider'])
